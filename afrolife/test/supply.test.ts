@@ -19,6 +19,13 @@ if (!/^(?:test[_-]|afrolife[_-]test(?:[_-]|$))/i.test(testDatabaseName)) {
   throw new Error('TEST_DATABASE_URL must target a database named test_* or afrolife_test*; refusing to modify a normal application database');
 }
 const db = new pg.Pool({ connectionString: testDatabaseUrl });
+const runtimeDatabaseUrl = process.env.DATABASE_URL?.trim();
+if (!runtimeDatabaseUrl) throw new Error('DATABASE_URL must identify the restricted integration-test runtime role');
+const runtimeDatabaseName = decodeURIComponent(new URL(runtimeDatabaseUrl).pathname.replace(/^\/+/, ''));
+if (runtimeDatabaseName !== testDatabaseName) {
+  throw new Error('DATABASE_URL must target the same disposable database as TEST_DATABASE_URL');
+}
+const runtimeDb = new pg.Pool({ connectionString: runtimeDatabaseUrl });
 const propertyTenantId = (await db.query(
   "SELECT id FROM property_operating_tenants WHERE tenant_key='legacy-property-operations'",
 )).rows[0]?.id as string | undefined;
@@ -698,11 +705,35 @@ test('marketplace listing media, independent moderation, buyer visibility, and s
     [platformTenantId, propertyOwner.id],
   );
   assert.equal(sellerMembership.rows[0]?.status, 'active', 'The listing seller must belong to the moderator tenant');
+  const scopedClient = await runtimeDb.connect();
+  try {
+    await scopedClient.query('BEGIN');
+    await scopedClient.query(
+      `SELECT set_config('app.user_id',$1,true),
+              set_config('app.role','super_admin',true),
+              set_config('app.platform_tenant_id',$2,true)`,
+      [admin.id, platformTenantId],
+    );
+    const visibility = (await scopedClient.query(
+      `SELECT app_is_platform_tenant_scoped() AS scoped,
+              app_platform_tenant_has_user($1) AS seller_is_tenant_member,
+              (SELECT count(*)::int FROM marketplace_listings WHERE id=$2) AS visible_listing_count`,
+      [propertyOwner.id, listing.body.id],
+    )).rows[0];
+    assert.deepEqual(visibility, {
+      scoped: true,
+      seller_is_tenant_member: true,
+      visible_listing_count: 1,
+    }, JSON.stringify(visibility));
+  } finally {
+    await scopedClient.query('ROLLBACK');
+    scopedClient.release();
+  }
   const moderatorQueue = await call(admin, 'GET', '/marketplace/listings');
   assert.equal(moderatorQueue.status, 200, JSON.stringify(moderatorQueue.body));
   assert.ok(
     moderatorQueue.body.some((item: any) => item.id === listing.body.id && item.status === 'pending_review'),
-    'The tenant Super Admin should see the pending listing for an active tenant member',
+    `The tenant Super Admin should see the pending listing for an active tenant member: ${JSON.stringify(moderatorQueue.body)}`,
   );
 
   const selfReview = await call(propertyOwner, 'PATCH', `/marketplace/listings/${listing.body.id}/review`, {
@@ -754,4 +785,6 @@ test('marketplace listing media, independent moderation, buyer visibility, and s
   assert.equal(repeatedPayment.body.payment_reference, payment.body.payment_reference);
 });
 
-test.after(() => db.end());
+test.after(async () => {
+  await Promise.all([db.end(), runtimeDb.end()]);
+});
