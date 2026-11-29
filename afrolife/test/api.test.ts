@@ -143,6 +143,13 @@ const fa = await mkUser('field_agent', 6);
 const fb = await mkUser('field_agent', 7);
 await db.query("INSERT INTO agents (id, agent_type, parent_id, territory_id) VALUES ($1,'master',NULL,$2)", [master.id, tid]);
 for (const f of [fa, fb]) await db.query("INSERT INTO agents (id, agent_type, parent_id, territory_id) VALUES ($1,'field',$2,$3)", [f.id, master.id, tid]);
+if (platformTenantId) {
+  await db.query(
+    `INSERT INTO platform_tenant_users(tenant_id,user_id,assigned_by,status)
+     VALUES($1,$2,$5,'active'),($1,$3,$5,'active'),($1,$4,$5,'active')`,
+    [platformTenantId, master.id, fa.id, fb.id, admin.id],
+  );
+}
 
 test('Global Admin provisions Super and Master Agents while Super and Master Agents provision their agent tiers', async () => {
   const onboardedSuper = await call(globalAdmin, 'POST', '/users', {
@@ -1302,7 +1309,7 @@ test('Gate 6: every ledger transaction balances and entries cannot be changed', 
 
 test('Gate 7: a lead cannot be converted twice, and a renewal earns no commission', async () => {
   assert.equal((await call(fa, 'POST', `/leads/${A.lead.id}/contracts`, { track: 'A', base_value: 1000 })).status, 409);
-  const ren = await call(globalAdmin, 'POST', `/contracts/${A.contract.id}/renew`);
+  const ren = await call(admin, 'POST', `/contracts/${A.contract.id}/renew`);
   assert.equal(ren.status, 201);
   assert.equal(ren.body.is_renewal, true);
   const done = await drive(fa, ren.body.id, 27000);
@@ -1415,7 +1422,7 @@ test('opt-in lease lifecycle requires independent approval, signature evidence, 
   assert.equal(approved.body.status, 'pending_signature');
 
   const handover = { reason, handover_date: '2031-01-01', move_in_inspection_completed: true };
-  assert.equal((await call(globalAdmin, 'POST', `/leases/${lease.body.id}/execute`, handover)).status, 409);
+  assert.equal((await call(admin, 'POST', `/leases/${lease.body.id}/execute`, handover)).status, 409);
   let signatureDocumentId: string | undefined;
   for (const party of ['tenant', 'owner']) {
     const uploaded = await callFile(
@@ -1442,7 +1449,7 @@ test('opt-in lease lifecycle requires independent approval, signature evidence, 
   );
   assert.equal(downloadAudit.rowCount, 1, 'Lease signature evidence download must be auditable');
   assert.equal((await call(compliance, 'POST', `/leases/${lease.body.id}/execute`, handover)).status, 403);
-  const executed = await call(globalAdmin, 'POST', `/leases/${lease.body.id}/execute`, handover);
+  const executed = await call(admin, 'POST', `/leases/${lease.body.id}/execute`, handover);
   assert.equal(executed.status, 200, JSON.stringify(executed.body));
   assert.equal(executed.body.lease.status, 'active');
   assert.match(executed.body.lease.execution_hash, /^[0-9a-f]{64}$/);

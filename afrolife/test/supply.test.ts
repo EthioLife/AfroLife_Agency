@@ -124,6 +124,13 @@ const otherPropertyOwner = await mkUser('property_owner', 10);
 const buyer = await mkUser('customer', 11);
 await db.query("INSERT INTO agents (id, agent_type, parent_id, territory_id) VALUES ($1,'master',NULL,$2)", [master.id, areaA]);
 for (const f of [fa, fb]) await db.query("INSERT INTO agents (id, agent_type, parent_id, territory_id) VALUES ($1,'field',$2,$3)", [f.id, master.id, areaA]);
+if (platformTenantId) {
+  await db.query(
+    `INSERT INTO platform_tenant_users(tenant_id,user_id,assigned_by,status)
+     VALUES($1,$2,$6,'active'),($1,$3,$6,'active'),($1,$4,$6,'active'),($1,$5,$6,'active')`,
+    [platformTenantId, master.id, fa.id, fb.id, propertyOwner.id, admin.id],
+  );
+}
 
 const workerBody = (n: number, extra: object = {}) => ({
   name: 'Worker ' + n, phone: `+2511${run}${n}`, national_id: `ID${run}${n}`, sector: SECTOR,
