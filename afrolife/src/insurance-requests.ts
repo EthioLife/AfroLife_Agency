@@ -146,7 +146,7 @@ export function createInsuranceRequestsRouter(withUser: WithUser) {
                FROM insurance_agent_referral_events event
                WHERE event.referral_id = referral.id) AS events
        FROM insurance_agent_referrals referral
-       JOIN users customer ON customer.id = referral.user_id
+       JOIN LATERAL insurance_agent_referral_customer_contact(referral.id) customer ON true
        LEFT JOIN users assigned_agent ON assigned_agent.id = referral.assigned_agent_id
        WHERE $2::boolean OR referral.assigned_agent_id IS NOT NULL
           OR referral.status = 'unassigned'

@@ -414,7 +414,9 @@ test('support complaints require independent sensitive access and structured res
   assert.equal(ownerCase.appeal_decision,'upheld');
   const timeline=await call(learningCustomer,'GET',`/support/cases/${created.body.id}/events`);
   assert.equal(timeline.status,200);
-  assert.ok(timeline.body.some((item:any)=>item.event_type==='resolved'));
+  const resolvedEvent=timeline.body.find((item:any)=>item.event_type==='resolved');
+  assert.ok(resolvedEvent);
+  assert.equal(resolvedEvent.actor_name,null);
   assert.ok(timeline.body.some((item:any)=>item.event_type==='appealed'));
   assert.ok(timeline.body.some((item:any)=>item.event_type==='appeal_reviewed'));
   await db.query(

@@ -16,6 +16,17 @@ CREATE POLICY invoices_platform_tenant_scope ON invoices FOR ALL
     )
   );
 
+DROP POLICY commissions_scope ON commission_events;
+CREATE POLICY commissions_scope ON commission_events
+  USING (app_can_access_agent(agent_id))
+  WITH CHECK (
+    app_is_staff()
+    AND (
+      NOT app_is_platform_tenant_scoped()
+      OR app_can_access_agent(agent_id)
+    )
+  );
+
 CREATE OR REPLACE FUNCTION insurance_agent_referral_staff_access_for(target_user uuid)
 RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
@@ -80,3 +91,18 @@ SET row_security=off AS $$
       )
   )
 $$;
+
+CREATE OR REPLACE FUNCTION insurance_agent_referral_customer_contact(target_referral_id uuid)
+RETURNS TABLE(legal_name text, phone text)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path=public,pg_temp
+SET row_security=off AS $$
+  SELECT customer.legal_name,customer.phone
+  FROM insurance_agent_referrals referral
+  JOIN users customer ON customer.id=referral.user_id
+  WHERE referral.id=target_referral_id
+    AND insurance_agent_can_view_referral_events(referral.id)
+$$;
+
+REVOKE ALL ON FUNCTION insurance_agent_referral_customer_contact(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION insurance_agent_referral_customer_contact(uuid) TO "{{role}}";

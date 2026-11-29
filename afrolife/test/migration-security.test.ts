@@ -293,6 +293,10 @@ test('agency invoices and Insurance referrals remain inside the selected platfor
   );
   assert.match(
     scopedAgencyFinanceAndInsuranceAccess,
+    /DROP POLICY commissions_scope ON commission_events[\s\S]*?CREATE POLICY commissions_scope ON commission_events[\s\S]*?USING\s*\(app_can_access_agent\(agent_id\)\)[\s\S]*?WITH CHECK\s*\([\s\S]*?app_is_staff\(\)[\s\S]*?NOT app_is_platform_tenant_scoped\(\)[\s\S]*?app_can_access_agent\(agent_id\)/,
+  );
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
     /CREATE OR REPLACE FUNCTION insurance_agent_referral_staff_access_for\(target_user uuid\)[\s\S]*?NOT app_is_platform_tenant_scoped\(\)[\s\S]*?app_platform_tenant_has_user\(target_user\)/,
   );
   assert.match(
@@ -302,6 +306,14 @@ test('agency invoices and Insurance referrals remain inside the selected platfor
   assert.match(
     scopedAgencyFinanceAndInsuranceAccess,
     /DROP POLICY insurance_agent_referral_update[\s\S]*?CREATE POLICY insurance_agent_referral_update[\s\S]*?insurance_agent_referral_staff_access_for\(user_id\)/,
+  );
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /CREATE OR REPLACE FUNCTION insurance_agent_referral_customer_contact\(target_referral_id uuid\)[\s\S]*?SECURITY DEFINER[\s\S]*?row_security=off[\s\S]*?insurance_agent_can_view_referral_events\(referral\.id\)/,
+  );
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /REVOKE ALL ON FUNCTION insurance_agent_referral_customer_contact\(uuid\) FROM PUBLIC[\s\S]*?GRANT EXECUTE ON FUNCTION insurance_agent_referral_customer_contact\(uuid\) TO "\{\{role\}\}"/,
   );
   assert.match(
     scopedAgencyFinanceAndInsuranceAccess,
