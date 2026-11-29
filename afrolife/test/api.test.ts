@@ -84,9 +84,6 @@ async function mkUser(role: string, n: number): Promise<U> {
 function authHeaders(u: Pick<U, 'token' | 'role'> & Partial<Pick<U, 'propertyTenantId'>>) {
   return {
     authorization: 'Bearer ' + u.token,
-    ...(u.role === 'super_admin' && platformTenantId
-      ? { 'x-afrolife-platform-tenant-id': platformTenantId }
-      : {}),
     ...(u.propertyTenantId ? { 'x-afrolife-property-tenant-id': u.propertyTenantId } : {}),
   };
 }

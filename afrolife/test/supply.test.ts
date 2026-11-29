@@ -78,13 +78,13 @@ async function mkUser(role: string, n: number): Promise<U> {
   };
 }
 
-async function call(u: U, method: string, path: string, body?: unknown) {
+async function call(u: U, method: string, path: string, body?: unknown, platformTenantContext = false) {
   const r = await fetch(API + path, {
     method,
     headers: {
       'content-type': 'application/json',
       authorization: 'Bearer ' + u.token,
-      ...(u.role === 'super_admin' && platformTenantId
+      ...(platformTenantContext && u.role === 'super_admin' && platformTenantId
         ? { 'x-afrolife-platform-tenant-id': platformTenantId }
         : {}),
       ...(u.propertyTenantId ? { 'x-afrolife-property-tenant-id': u.propertyTenantId } : {}),
@@ -731,7 +731,7 @@ test('marketplace listing media, independent moderation, buyer visibility, and s
     await scopedClient.query('ROLLBACK');
     scopedClient.release();
   }
-  const moderatorQueue = await call(admin, 'GET', '/marketplace/listings');
+  const moderatorQueue = await call(admin, 'GET', '/marketplace/listings', undefined, true);
   assert.equal(moderatorQueue.status, 200, JSON.stringify(moderatorQueue.body));
   assert.ok(
     moderatorQueue.body.some((item: any) => item.id === listing.body.id && item.status === 'pending_review'),
@@ -745,7 +745,7 @@ test('marketplace listing media, independent moderation, buyer visibility, and s
   const published = await call(admin, 'PATCH', `/marketplace/listings/${listing.body.id}/review`, {
     decision: 'publish',
     note: 'Internal moderation-only note for the synthetic QA listing.',
-  });
+  }, true);
   assert.equal(published.status, 200, JSON.stringify(published.body));
   assert.equal(published.body.status, 'published');
 
