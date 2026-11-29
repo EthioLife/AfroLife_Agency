@@ -75,11 +75,11 @@ router.get('/marketplace/listings', h(async (req, res) => {
     ? ''
     : 'l.seller_user_id,l.source_agent_id,l.created_by,l.review_note,l.reviewed_by,l.reviewed_at,';
   const rows = await withUser(req.user!, async (c) => (await c.query(
-    `SELECT l.id,${internalFields}u.legal_name AS seller_name,l.domain,l.category_key,
+    `SELECT l.id,${internalFields}app_marketplace_listing_seller_name(l.id) AS seller_name,l.domain,l.category_key,
             l.title,l.description,l.transaction_mode,l.price,l.rent_period,l.condition,l.territory_id,l.status,l.created_at,l.updated_at,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('id',m.id,'mime',m.mime,'size_bytes',m.size_bytes,'caption',m.caption,'created_at',m.created_at) ORDER BY m.created_at)
                       FROM marketplace_media m WHERE m.listing_id=l.id),'[]'::jsonb) AS media
-     FROM marketplace_listings l JOIN users u ON u.id=l.seller_user_id
+     FROM marketplace_listings l
      ORDER BY CASE WHEN l.status='published' THEN 0 ELSE 1 END,l.created_at DESC LIMIT 300`,
   )).rows);
   res.json(rows);

@@ -25,6 +25,7 @@ const userAccessHistory = readFileSync(new URL('../migrations/059_user_access_hi
 const globalAdminUserProvisioning = readFileSync(new URL('../migrations/160_global_admin_user_provisioning.sql', import.meta.url), 'utf8');
 const marketplaceTenantAdminAccess = readFileSync(new URL('../migrations/161_marketplace_tenant_admin_access.sql', import.meta.url), 'utf8');
 const marketplaceTenantScope = readFileSync(new URL('../migrations/163_marketplace_listing_tenant_scope.sql', import.meta.url), 'utf8');
+const marketplaceSellerDisplayName = readFileSync(new URL('../migrations/164_marketplace_listing_seller_display.sql', import.meta.url), 'utf8');
 const globalAdminUserManagementAndSupportAgentLookup = readFileSync(new URL('../migrations/162_global_admin_user_management_and_support_agent_lookup.sql', import.meta.url), 'utf8');
 const leaseLifecycle = readFileSync(new URL('../migrations/060_lease_lifecycle.sql', import.meta.url), 'utf8');
 const leaseNoticeRecords = readFileSync(new URL('../migrations/061_lease_notice_records.sql', import.meta.url), 'utf8');
@@ -261,6 +262,27 @@ test('marketplace policies grant tenant-scoped admins access only to their tenan
     marketplaceTenantScope,
     /CREATE POLICY marketplace_listings_platform_tenant_scope[\s\S]*?app_platform_tenant_has_user\(seller_user_id\)[\s\S]*?source_agent_id IS NULL OR app_can_access_agent\(source_agent_id\)/,
   );
+});
+
+test('marketplace seller names bypass user RLS only for listings visible to the caller', () => {
+  assert.match(
+    marketplaceSellerDisplayName,
+    /CREATE OR REPLACE FUNCTION app_marketplace_listing_seller_name\(target_listing_id uuid\)[\s\S]*?SECURITY DEFINER[\s\S]*?SET row_security=off/,
+  );
+  assert.match(
+    marketplaceSellerDisplayName,
+    /app_role\(\)='customer' AND listing\.status='published'[\s\S]*?app_platform_tenant_has_user\(listing\.seller_user_id\)/,
+  );
+  assert.match(
+    marketplaceSellerDisplayName,
+    /NOT app_is_platform_tenant_scoped\(\)[\s\S]*?app_platform_tenant_has_user\(listing\.seller_user_id\)[\s\S]*?listing\.source_agent_id IS NULL OR app_can_access_agent\(listing\.source_agent_id\)/,
+  );
+  assert.match(
+    marketplaceSellerDisplayName,
+    /REVOKE ALL ON FUNCTION app_marketplace_listing_seller_name\(uuid\) FROM PUBLIC[\s\S]*?GRANT EXECUTE ON FUNCTION app_marketplace_listing_seller_name\(uuid\) TO "\{\{role\}\}"/,
+  );
+  assert.match(marketplaceRouter, /app_marketplace_listing_seller_name\(l\.id\) AS seller_name/);
+  assert.doesNotMatch(marketplaceRouter, /JOIN users u ON u\.id=l\.seller_user_id/);
 });
 
 test('Global Admin user management and support intake use narrow RLS-safe access', () => {
