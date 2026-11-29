@@ -692,6 +692,19 @@ test('marketplace listing media, independent moderation, buyer visibility, and s
   assert.equal(submitted.status, 200);
   assert.equal(submitted.body.status, 'pending_review');
 
+  assert.ok(platformTenantId, 'Marketplace moderation requires the synthetic platform tenant');
+  const sellerMembership = await db.query(
+    "SELECT status FROM platform_tenant_users WHERE tenant_id=$1 AND user_id=$2",
+    [platformTenantId, propertyOwner.id],
+  );
+  assert.equal(sellerMembership.rows[0]?.status, 'active', 'The listing seller must belong to the moderator tenant');
+  const moderatorQueue = await call(admin, 'GET', '/marketplace/listings');
+  assert.equal(moderatorQueue.status, 200, JSON.stringify(moderatorQueue.body));
+  assert.ok(
+    moderatorQueue.body.some((item: any) => item.id === listing.body.id && item.status === 'pending_review'),
+    'The tenant Super Admin should see the pending listing for an active tenant member',
+  );
+
   const selfReview = await call(propertyOwner, 'PATCH', `/marketplace/listings/${listing.body.id}/review`, {
     decision: 'publish',
   });
