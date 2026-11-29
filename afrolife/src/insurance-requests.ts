@@ -28,7 +28,7 @@ export function createInsuranceRequestsRouter(withUser: WithUser) {
       `SELECT request.id, request.product_interest, request.message, request.status,
               request.response_note, request.responded_at, request.created_at,
               referral.id AS agent_referral_id, referral.status AS agent_referral_status,
-              assigned_agent.legal_name AS assigned_agent_name,
+              referral_display.assigned_agent_name,
               (SELECT json_agg(jsonb_build_object(
                 'event_type', event.event_type,
                 'from_status', event.from_status,
@@ -39,7 +39,7 @@ export function createInsuranceRequestsRouter(withUser: WithUser) {
                WHERE event.referral_id = referral.id) AS agent_referral_events
        FROM insurance_interest_requests request
        LEFT JOIN insurance_agent_referrals referral ON referral.request_id = request.id
-       LEFT JOIN users assigned_agent ON assigned_agent.id = referral.assigned_agent_id
+       LEFT JOIN LATERAL insurance_agent_referral_display(referral.id) referral_display ON true
        WHERE request.user_id=$1 ORDER BY request.created_at DESC LIMIT 100`,
       [req.user!.id],
     )).rows);
@@ -134,8 +134,10 @@ export function createInsuranceRequestsRouter(withUser: WithUser) {
     const rows = await withUser(req.user!, async (client) => (await client.query(
       `SELECT referral.id, referral.request_id, referral.assigned_agent_id,
               referral.status, referral.created_at, referral.updated_at,
-              referral.product_interest, customer.legal_name, customer.phone,
-              assigned_agent.legal_name AS assigned_agent_name,
+              referral.product_interest,
+              referral_display.customer_legal_name AS legal_name,
+              referral_display.customer_phone AS phone,
+              referral_display.assigned_agent_name,
               referral.assigned_agent_id = $1 AS can_update,
               (SELECT json_agg(jsonb_build_object(
                 'event_type', event.event_type,
@@ -146,8 +148,7 @@ export function createInsuranceRequestsRouter(withUser: WithUser) {
                FROM insurance_agent_referral_events event
                WHERE event.referral_id = referral.id) AS events
        FROM insurance_agent_referrals referral
-       JOIN LATERAL insurance_agent_referral_customer_contact(referral.id) customer ON true
-       LEFT JOIN users assigned_agent ON assigned_agent.id = referral.assigned_agent_id
+       JOIN LATERAL insurance_agent_referral_display(referral.id) referral_display ON true
        WHERE $2::boolean OR referral.assigned_agent_id IS NOT NULL
           OR referral.status = 'unassigned'
        ORDER BY referral.created_at DESC LIMIT 200`,

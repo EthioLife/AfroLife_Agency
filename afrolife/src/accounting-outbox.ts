@@ -7,7 +7,7 @@ type AccountingEvent = {
   description: string; lines: AccountingLine[]; maker_id: string; checker_id: string; checker_reason: string;
 };
 
-type AccountingEventOptions = { mfiInstitutionId?: string };
+type AccountingEventOptions = { mfiInstitutionId?: string; agencyCommission?: boolean };
 
 export async function enqueueAccountingEvent(
   client: PoolClient,
@@ -22,7 +22,15 @@ export async function enqueueAccountingEvent(
   }
   const source_event_id = randomUUID();
   const payload = { ...input, source_event_id };
-  if (options.mfiInstitutionId) {
+  if (options.agencyCommission && options.mfiInstitutionId !== undefined) {
+    throw new Error('An accounting event cannot be both an MFI and agency commission event');
+  }
+  if (options.agencyCommission) {
+    await client.query(
+      'SELECT enqueue_scoped_agency_commission_accounting_event($1,$2,$3::jsonb)',
+      [source_event_id, input.source_entity_id, JSON.stringify(payload)],
+    );
+  } else if (options.mfiInstitutionId) {
     await client.query(
       'SELECT enqueue_scoped_mfi_accounting_event($1,$2,$3::jsonb)',
       [source_event_id, input.source_entity_id, JSON.stringify(payload)],
