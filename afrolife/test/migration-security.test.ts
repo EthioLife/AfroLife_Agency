@@ -23,6 +23,7 @@ const agentFinancialFacilitation = readFileSync(new URL('../migrations/055_agent
 const rentRlsRecursionFix = readFileSync(new URL('../migrations/058_rent_rls_recursion_fix.sql', import.meta.url), 'utf8');
 const userAccessHistory = readFileSync(new URL('../migrations/059_user_access_history.sql', import.meta.url), 'utf8');
 const globalAdminUserProvisioning = readFileSync(new URL('../migrations/160_global_admin_user_provisioning.sql', import.meta.url), 'utf8');
+const marketplaceTenantAdminAccess = readFileSync(new URL('../migrations/161_marketplace_tenant_admin_access.sql', import.meta.url), 'utf8');
 const leaseLifecycle = readFileSync(new URL('../migrations/060_lease_lifecycle.sql', import.meta.url), 'utf8');
 const leaseNoticeRecords = readFileSync(new URL('../migrations/061_lease_notice_records.sql', import.meta.url), 'utf8');
 const financeAndIdentityControls = readFileSync(new URL('../migrations/064_finance_and_identity_controls.sql', import.meta.url), 'utf8');
@@ -238,6 +239,21 @@ test('Global Admin user provisioning uses the raw authenticated role without ope
     /id=app_user_creation_id\(\)[\s\S]*current_setting\('app\.role',true\)='global_admin'[\s\S]*app_platform_tenant_id\(\) IS NULL[\s\S]*created_by=app_user_id\(\)[\s\S]*active=false/,
   );
   assert.match(globalAdminUserProvisioning, /'super_admin'[\s\S]*'property_vendor'/);
+});
+
+test('marketplace policies grant tenant-scoped admins access only to their tenant members', () => {
+  assert.match(
+    marketplaceTenantAdminAccess,
+    /CREATE POLICY marketplace_listings_read[\s\S]*?app_platform_tenant_has_user\(seller_user_id\)/,
+  );
+  assert.match(
+    marketplaceTenantAdminAccess,
+    /CREATE POLICY marketplace_listings_write[\s\S]*?app_platform_tenant_has_user\(seller_user_id\)/,
+  );
+  assert.match(
+    marketplaceTenantAdminAccess,
+    /CREATE POLICY marketplace_media_write[\s\S]*?app_platform_tenant_has_user\(l\.seller_user_id\)/,
+  );
 });
 
 test('Agency operations routes remain behind central authentication after extraction', () => {

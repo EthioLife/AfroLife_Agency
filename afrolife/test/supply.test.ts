@@ -700,7 +700,7 @@ test('marketplace listing media, independent moderation, buyer visibility, and s
     decision: 'publish',
     note: 'Internal moderation-only note for the synthetic QA listing.',
   });
-  assert.equal(published.status, 200);
+  assert.equal(published.status, 200, JSON.stringify(published.body));
   assert.equal(published.body.status, 'published');
 
   const customerListings = await call(buyer, 'GET', '/marketplace/listings');
