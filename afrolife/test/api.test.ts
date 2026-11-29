@@ -84,7 +84,6 @@ async function mkUser(role: string, n: number): Promise<U> {
 function authHeaders(u: Pick<U, 'token'> & Partial<Pick<U, 'propertyTenantId'>>) {
   return {
     authorization: 'Bearer ' + u.token,
-    ...(platformTenantId ? { 'x-afrolife-platform-tenant-id': platformTenantId } : {}),
     ...(u.propertyTenantId ? { 'x-afrolife-property-tenant-id': u.propertyTenantId } : {}),
   };
 }
@@ -176,6 +175,7 @@ test('Global Admin provisions Super and Master Agents while Super and Master Age
   await db.query('UPDATE users SET created_by=$1,territory_id=$2 WHERE id=$3', [admin.id, tid, superOwnedMaster.id]);
   await db.query("INSERT INTO agents (id,agent_type,parent_id,territory_id) VALUES ($1,'master',NULL,$2)", [superOwnedMaster.id, tid]);
   assert.ok(platformTenantId, 'The Super Admin provisioning test requires its assigned platform tenant.');
+  const platformTenantHeaders = { 'x-afrolife-platform-tenant-id': platformTenantId };
   await db.query(
     `INSERT INTO platform_tenant_users(tenant_id,user_id,assigned_by,status)
      VALUES($1,$2,$3,'active')`,
@@ -189,17 +189,23 @@ test('Global Admin provisions Super and Master Agents while Super and Master Age
     parent_agent_id: superOwnedMaster.id,
     requested_plan: 'free',
     platform_tenant_id: platformTenantId,
-  });
+  }, platformTenantHeaders);
   assert.equal(superOnboardedField.status, 201, JSON.stringify(superOnboardedField.body));
   assert.equal(superOnboardedField.body.user.role, 'field_agent');
   assert.equal(superOnboardedField.body.user.active, false);
   assert.equal(typeof superOnboardedField.body.signup_upload_token, 'string');
-  const scopedOnboarding = await call(admin, 'GET', '/users');
+  const scopedOnboarding = await call(admin, 'GET', '/users', undefined, platformTenantHeaders);
   assert.equal(scopedOnboarding.status, 200);
   const scopedFieldAgent = scopedOnboarding.body.find((user: any) => user.id === superOnboardedField.body.user.id);
   assert.ok(scopedFieldAgent, 'Super Admin should see the agent account they created');
   assert.equal(scopedFieldAgent.kyc_document_count, 0);
-  assert.equal((await call(admin, 'GET', `/users/${superOnboardedField.body.user.id}/documents`)).status, 403);
+  assert.equal((await call(
+    admin,
+    'GET',
+    `/users/${superOnboardedField.body.user.id}/documents`,
+    undefined,
+    platformTenantHeaders,
+  )).status, 403);
 
   const masterOnboardedField = await call(master, 'POST', '/users', {
     legal_name: `Master Agent Sub-agent ${run}`,

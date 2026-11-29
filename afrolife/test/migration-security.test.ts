@@ -24,6 +24,7 @@ const rentRlsRecursionFix = readFileSync(new URL('../migrations/058_rent_rls_rec
 const userAccessHistory = readFileSync(new URL('../migrations/059_user_access_history.sql', import.meta.url), 'utf8');
 const globalAdminUserProvisioning = readFileSync(new URL('../migrations/160_global_admin_user_provisioning.sql', import.meta.url), 'utf8');
 const marketplaceTenantAdminAccess = readFileSync(new URL('../migrations/161_marketplace_tenant_admin_access.sql', import.meta.url), 'utf8');
+const globalAdminUserManagementAndSupportAgentLookup = readFileSync(new URL('../migrations/162_global_admin_user_management_and_support_agent_lookup.sql', import.meta.url), 'utf8');
 const leaseLifecycle = readFileSync(new URL('../migrations/060_lease_lifecycle.sql', import.meta.url), 'utf8');
 const leaseNoticeRecords = readFileSync(new URL('../migrations/061_lease_notice_records.sql', import.meta.url), 'utf8');
 const financeAndIdentityControls = readFileSync(new URL('../migrations/064_finance_and_identity_controls.sql', import.meta.url), 'utf8');
@@ -254,6 +255,24 @@ test('marketplace policies grant tenant-scoped admins access only to their tenan
     marketplaceTenantAdminAccess,
     /CREATE POLICY marketplace_media_write[\s\S]*?app_platform_tenant_has_user\(l\.seller_user_id\)/,
   );
+});
+
+test('Global Admin user management and support intake use narrow RLS-safe access', () => {
+  assert.match(
+    globalAdminUserManagementAndSupportAgentLookup,
+    /CREATE POLICY users_global_admin_platform_read ON users FOR SELECT[\s\S]*?current_setting\('app\.role',true\)='global_admin'[\s\S]*?app_platform_tenant_id\(\) IS NULL/,
+  );
+  assert.match(
+    globalAdminUserManagementAndSupportAgentLookup,
+    /CREATE POLICY users_global_admin_platform_update ON users FOR UPDATE[\s\S]*?WITH CHECK[\s\S]*?current_setting\('app\.role',true\)='global_admin'[\s\S]*?app_platform_tenant_id\(\) IS NULL/,
+  );
+  assert.match(
+    globalAdminUserManagementAndSupportAgentLookup,
+    /FUNCTION app_is_active_agent\(target_user uuid\) RETURNS boolean[\s\S]*?SECURITY DEFINER[\s\S]*?role IN \('master_agent','field_agent'\)[\s\S]*?active=true/,
+  );
+  assert.match(globalAdminUserManagementAndSupportAgentLookup, /GRANT EXECUTE ON FUNCTION app_is_active_agent\(uuid\) TO "\{\{role\}\}"/);
+  assert.match(globalAdminUserManagementAndSupportAgentLookup, /NOT app_is_active_agent\(NEW\.subject_user_id\)/);
+  assert.match(operations, /SELECT app_is_active_agent\(\$1\) AS active/);
 });
 
 test('Agency operations routes remain behind central authentication after extraction', () => {

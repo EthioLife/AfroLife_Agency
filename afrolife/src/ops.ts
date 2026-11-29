@@ -217,10 +217,10 @@ ops.post('/support/cases', h(async (req, res) => {
   const row = await withUser(req.user!, async (client) => {
     if (body.subject_user_id) {
       const subject = (await client.query(
-        `SELECT id FROM users WHERE id=$1 AND role IN ('master_agent','field_agent') AND active=true`,
+        'SELECT app_is_active_agent($1) AS active',
         [body.subject_user_id],
       )).rows[0];
-      if (!subject) throw new HttpError(422, 'Choose an active Agent as the complaint subject');
+      if (!subject?.active) throw new HttpError(422, 'Choose an active Agent as the complaint subject');
     }
     const priority = ['safety','fraud','privacy','legal'].includes(body.category) ? 'urgent' : 'normal';
     const created = (await client.query(
