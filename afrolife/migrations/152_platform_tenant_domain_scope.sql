@@ -1,4 +1,8 @@
 ALTER TABLE platform_tenant_users NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE platform_tenants NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE platform_tenant_admins NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE platform_business_tenants NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE platform_business_tenant_members NO FORCE ROW LEVEL SECURITY;
 
 CREATE OR REPLACE FUNCTION app_platform_tenant_id() RETURNS uuid
 LANGUAGE sql STABLE AS $$

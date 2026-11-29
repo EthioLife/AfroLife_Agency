@@ -290,7 +290,7 @@ test('marketplace seller names bypass user RLS only for listings visible to the 
 test('platform tenant domain scope releases the migration owner from owner-forced RLS', () => {
   assert.match(
     platformTenantDomainScope,
-    /ALTER TABLE platform_tenant_users NO FORCE ROW LEVEL SECURITY[\s\S]*?CREATE OR REPLACE FUNCTION app_can_access_agent/,
+    /ALTER TABLE platform_tenant_users NO FORCE ROW LEVEL SECURITY[\s\S]*?ALTER TABLE platform_tenants NO FORCE ROW LEVEL SECURITY[\s\S]*?ALTER TABLE platform_tenant_admins NO FORCE ROW LEVEL SECURITY[\s\S]*?ALTER TABLE platform_business_tenants NO FORCE ROW LEVEL SECURITY[\s\S]*?ALTER TABLE platform_business_tenant_members NO FORCE ROW LEVEL SECURITY[\s\S]*?CREATE OR REPLACE FUNCTION app_can_access_agent/,
   );
 });
 
