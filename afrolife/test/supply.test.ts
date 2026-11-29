@@ -84,7 +84,9 @@ async function call(u: U, method: string, path: string, body?: unknown) {
     headers: {
       'content-type': 'application/json',
       authorization: 'Bearer ' + u.token,
-      ...(platformTenantId ? { 'x-afrolife-platform-tenant-id': platformTenantId } : {}),
+      ...(u.role === 'super_admin' && platformTenantId
+        ? { 'x-afrolife-platform-tenant-id': platformTenantId }
+        : {}),
       ...(u.propertyTenantId ? { 'x-afrolife-property-tenant-id': u.propertyTenantId } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
