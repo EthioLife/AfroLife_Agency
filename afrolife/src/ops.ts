@@ -375,7 +375,7 @@ ops.get('/support/cases/:id/events', h(async (req, res) => {
     if (!visible) throw new HttpError(404,'Support case not found or sensitive access is not approved');
     return (await client.query(
       `SELECT e.id,e.event_type,e.prior_status,e.new_status,e.reason,e.created_at,u.legal_name AS actor_name
-       FROM support_case_events e JOIN users u ON u.id=e.actor_id
+       FROM support_case_events e LEFT JOIN users u ON u.id=e.actor_id
        WHERE e.case_id=$1 ORDER BY e.created_at,e.id LIMIT 500`,
       [id],
     )).rows;

@@ -26,6 +26,7 @@ const globalAdminUserProvisioning = readFileSync(new URL('../migrations/160_glob
 const marketplaceTenantAdminAccess = readFileSync(new URL('../migrations/161_marketplace_tenant_admin_access.sql', import.meta.url), 'utf8');
 const marketplaceTenantScope = readFileSync(new URL('../migrations/163_marketplace_listing_tenant_scope.sql', import.meta.url), 'utf8');
 const marketplaceSellerDisplayName = readFileSync(new URL('../migrations/164_marketplace_listing_seller_display.sql', import.meta.url), 'utf8');
+const scopedAgencyFinanceAndInsuranceAccess = readFileSync(new URL('../migrations/165_scoped_agency_finance_and_insurance_access.sql', import.meta.url), 'utf8');
 const globalAdminUserManagementAndSupportAgentLookup = readFileSync(new URL('../migrations/162_global_admin_user_management_and_support_agent_lookup.sql', import.meta.url), 'utf8');
 const leaseLifecycle = readFileSync(new URL('../migrations/060_lease_lifecycle.sql', import.meta.url), 'utf8');
 const leaseNoticeRecords = readFileSync(new URL('../migrations/061_lease_notice_records.sql', import.meta.url), 'utf8');
@@ -283,6 +284,29 @@ test('marketplace seller names bypass user RLS only for listings visible to the 
   );
   assert.match(marketplaceRouter, /app_marketplace_listing_seller_name\(l\.id\) AS seller_name/);
   assert.doesNotMatch(marketplaceRouter, /JOIN users u ON u\.id=l\.seller_user_id/);
+});
+
+test('agency invoices and Insurance referrals remain inside the selected platform tenant', () => {
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /CREATE POLICY invoices_platform_tenant_scope ON invoices FOR ALL[\s\S]*?app_is_platform_tenant_scoped\(\)[\s\S]*?app_can_access_agent\(contract\.source_agent_id\)/,
+  );
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /CREATE OR REPLACE FUNCTION insurance_agent_referral_staff_access_for\(target_user uuid\)[\s\S]*?NOT app_is_platform_tenant_scoped\(\)[\s\S]*?app_platform_tenant_has_user\(target_user\)/,
+  );
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /DROP POLICY insurance_agent_referral_read[\s\S]*?CREATE POLICY insurance_agent_referral_read[\s\S]*?insurance_agent_referral_staff_access_for\(user_id\)/,
+  );
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /DROP POLICY insurance_agent_referral_update[\s\S]*?CREATE POLICY insurance_agent_referral_update[\s\S]*?insurance_agent_referral_staff_access_for\(user_id\)/,
+  );
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /REVOKE ALL ON FUNCTION insurance_agent_referral_staff_access_for\(uuid\) FROM PUBLIC[\s\S]*?GRANT EXECUTE ON FUNCTION insurance_agent_referral_staff_access_for\(uuid\) TO "\{\{role\}\}"/,
+  );
 });
 
 test('Global Admin user management and support intake use narrow RLS-safe access', () => {
