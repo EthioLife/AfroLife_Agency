@@ -22,6 +22,7 @@ const agentScopedStaffing = readFileSync(new URL('../migrations/054_agent_scoped
 const agentFinancialFacilitation = readFileSync(new URL('../migrations/055_agent_financial_facilitation.sql', import.meta.url), 'utf8');
 const rentRlsRecursionFix = readFileSync(new URL('../migrations/058_rent_rls_recursion_fix.sql', import.meta.url), 'utf8');
 const userAccessHistory = readFileSync(new URL('../migrations/059_user_access_history.sql', import.meta.url), 'utf8');
+const globalAdminUserProvisioning = readFileSync(new URL('../migrations/160_global_admin_user_provisioning.sql', import.meta.url), 'utf8');
 const leaseLifecycle = readFileSync(new URL('../migrations/060_lease_lifecycle.sql', import.meta.url), 'utf8');
 const leaseNoticeRecords = readFileSync(new URL('../migrations/061_lease_notice_records.sql', import.meta.url), 'utf8');
 const financeAndIdentityControls = readFileSync(new URL('../migrations/064_finance_and_identity_controls.sql', import.meta.url), 'utf8');
@@ -228,6 +229,15 @@ test('new core migrations use unique prefixes without renaming legacy migrations
   const newMigrationNames = migrationNames.filter((name) => Number(name.slice(0, 3)) > 137);
   const newPrefixes = newMigrationNames.map((name) => name.slice(0, 3));
   assert.equal(new Set(newPrefixes).size, newPrefixes.length, 'new migrations must use unique prefixes greater than the legacy sequence');
+});
+
+test('Global Admin user provisioning uses the raw authenticated role without opening Super Admin scope', () => {
+  assert.match(globalAdminUserProvisioning, /DROP POLICY IF EXISTS users_unscoped_super_admin_agent_insert ON users/);
+  assert.match(
+    globalAdminUserProvisioning,
+    /id=app_user_creation_id\(\)[\s\S]*current_setting\('app\.role',true\)='global_admin'[\s\S]*app_platform_tenant_id\(\) IS NULL[\s\S]*created_by=app_user_id\(\)[\s\S]*active=false/,
+  );
+  assert.match(globalAdminUserProvisioning, /'super_admin'[\s\S]*'property_vendor'/);
 });
 
 test('Agency operations routes remain behind central authentication after extraction', () => {
