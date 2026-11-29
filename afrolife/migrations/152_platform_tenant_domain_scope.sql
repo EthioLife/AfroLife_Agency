@@ -3,6 +3,7 @@ ALTER TABLE platform_tenants NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE platform_tenant_admins NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE platform_business_tenants NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE platform_business_tenant_members NO FORCE ROW LEVEL SECURITY;
+ALTER FUNCTION app_can_access_agent(uuid) OWNER TO CURRENT_USER;
 
 CREATE OR REPLACE FUNCTION app_platform_tenant_id() RETURNS uuid
 LANGUAGE sql STABLE AS $$

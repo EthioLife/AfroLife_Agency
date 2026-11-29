@@ -28,6 +28,7 @@ const marketplaceTenantScope = readFileSync(new URL('../migrations/163_marketpla
 const marketplaceSellerDisplayName = readFileSync(new URL('../migrations/164_marketplace_listing_seller_display.sql', import.meta.url), 'utf8');
 const scopedAgencyFinanceAndInsuranceAccess = readFileSync(new URL('../migrations/165_scoped_agency_finance_and_insurance_access.sql', import.meta.url), 'utf8');
 const platformTenantDomainScope = readFileSync(new URL('../migrations/152_platform_tenant_domain_scope.sql', import.meta.url), 'utf8');
+const platformTenantDomainFunctionOwner = readFileSync(new URL('../migrations/166_platform_tenant_domain_function_owner.sql', import.meta.url), 'utf8');
 const globalAdminUserManagementAndSupportAgentLookup = readFileSync(new URL('../migrations/162_global_admin_user_management_and_support_agent_lookup.sql', import.meta.url), 'utf8');
 const leaseLifecycle = readFileSync(new URL('../migrations/060_lease_lifecycle.sql', import.meta.url), 'utf8');
 const leaseNoticeRecords = readFileSync(new URL('../migrations/061_lease_notice_records.sql', import.meta.url), 'utf8');
@@ -287,10 +288,14 @@ test('marketplace seller names bypass user RLS only for listings visible to the 
   assert.doesNotMatch(marketplaceRouter, /JOIN users u ON u\.id=l\.seller_user_id/);
 });
 
-test('platform tenant domain scope releases the migration owner from owner-forced RLS', () => {
+test('platform tenant domain scope gives its RLS helper the table-owner context', () => {
   assert.match(
     platformTenantDomainScope,
-    /ALTER TABLE platform_tenant_users NO FORCE ROW LEVEL SECURITY[\s\S]*?ALTER TABLE platform_tenants NO FORCE ROW LEVEL SECURITY[\s\S]*?ALTER TABLE platform_tenant_admins NO FORCE ROW LEVEL SECURITY[\s\S]*?ALTER TABLE platform_business_tenants NO FORCE ROW LEVEL SECURITY[\s\S]*?ALTER TABLE platform_business_tenant_members NO FORCE ROW LEVEL SECURITY[\s\S]*?CREATE OR REPLACE FUNCTION app_can_access_agent/,
+    /ALTER TABLE platform_tenant_users NO FORCE ROW LEVEL SECURITY[\s\S]*?ALTER TABLE platform_tenants NO FORCE ROW LEVEL SECURITY[\s\S]*?ALTER TABLE platform_tenant_admins NO FORCE ROW LEVEL SECURITY[\s\S]*?ALTER TABLE platform_business_tenants NO FORCE ROW LEVEL SECURITY[\s\S]*?ALTER TABLE platform_business_tenant_members NO FORCE ROW LEVEL SECURITY[\s\S]*?ALTER FUNCTION app_can_access_agent\(uuid\) OWNER TO CURRENT_USER;[\s\S]*?CREATE OR REPLACE FUNCTION app_can_access_agent/,
+  );
+  assert.match(
+    platformTenantDomainFunctionOwner,
+    /ALTER TABLE platform_tenant_users NO FORCE ROW LEVEL SECURITY[\s\S]*?ALTER FUNCTION app_can_access_agent\(uuid\) OWNER TO CURRENT_USER/,
   );
 });
 
