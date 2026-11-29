@@ -177,7 +177,7 @@ jobs:
             echo "::error::Configure the Development runtime and migration URLs in the afrolife-development GitHub Environment."
             exit 1
           fi
-          node -e "for (const [name,value] of Object.entries({DATABASE_URL:process.env.DATABASE_URL,MIGRATION_DATABASE_URL:process.env.MIGRATION_DATABASE_URL})) { let u; try { u=new URL(value); } catch { throw new Error(name+' must be a valid PostgreSQL connection URL'); } if (!['postgres:','postgresql:'].includes(u.protocol) || !u.hostname) throw new Error(name+' must use postgres:// or postgresql:// with a hostname'); if (u.hostname==='localhost'||u.hostname.endsWith('.local')||u.hostname.endsWith('.svc')||u.hostname.endsWith('.svc.cluster.local')) throw new Error(name+' uses a private/local host that GitHub Actions cannot reach'); }"
+          node -e "for (const [name,value] of Object.entries({DATABASE_URL:process.env.DATABASE_URL,MIGRATION_DATABASE_URL:process.env.MIGRATION_DATABASE_URL})) { let u; try { u=new URL(value); } catch { throw new Error(name+' must be a valid PostgreSQL connection URL'); } if (!['postgres:','postgresql:'].includes(u.protocol) || !u.hostname) throw new Error(name+' must use postgres:// or postgresql:// with a hostname'); if (name==='MIGRATION_DATABASE_URL'&&(u.hostname==='localhost'||u.hostname.endsWith('.local')||u.hostname.endsWith('.svc')||u.hostname.endsWith('.svc.cluster.local'))) throw new Error(name+' uses a private/local host that GitHub Actions cannot reach'); }"
       - name: Apply checksummed Development migrations
         env:
           DATABASE_URL: ${{ secrets.ALETCLOUD_DEVELOPMENT_DATABASE_URL }}

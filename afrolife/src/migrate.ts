@@ -19,14 +19,6 @@ const parsePostgresUrl = (value: string, secretName: string) => {
   if (!['postgres:', 'postgresql:'].includes(parsed.protocol) || !parsed.hostname) {
     throw new Error(`${secretName} must use postgres:// or postgresql:// with a hostname`);
   }
-  if (
-    parsed.hostname === 'localhost'
-    || parsed.hostname.endsWith('.local')
-    || parsed.hostname.endsWith('.svc')
-    || parsed.hostname.endsWith('.svc.cluster.local')
-  ) {
-    throw new Error(`${secretName} uses a private/local host that GitHub Actions cannot reach. Use AletCloud's public Development database connection URL.`);
-  }
   return parsed;
 };
 parsePostgresUrl(connectionString, process.env.MIGRATION_DATABASE_URL ? 'MIGRATION_DATABASE_URL' : 'DATABASE_URL');
