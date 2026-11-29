@@ -24,6 +24,7 @@ const rentRlsRecursionFix = readFileSync(new URL('../migrations/058_rent_rls_rec
 const userAccessHistory = readFileSync(new URL('../migrations/059_user_access_history.sql', import.meta.url), 'utf8');
 const globalAdminUserProvisioning = readFileSync(new URL('../migrations/160_global_admin_user_provisioning.sql', import.meta.url), 'utf8');
 const marketplaceTenantAdminAccess = readFileSync(new URL('../migrations/161_marketplace_tenant_admin_access.sql', import.meta.url), 'utf8');
+const marketplaceTenantScope = readFileSync(new URL('../migrations/163_marketplace_listing_tenant_scope.sql', import.meta.url), 'utf8');
 const globalAdminUserManagementAndSupportAgentLookup = readFileSync(new URL('../migrations/162_global_admin_user_management_and_support_agent_lookup.sql', import.meta.url), 'utf8');
 const leaseLifecycle = readFileSync(new URL('../migrations/060_lease_lifecycle.sql', import.meta.url), 'utf8');
 const leaseNoticeRecords = readFileSync(new URL('../migrations/061_lease_notice_records.sql', import.meta.url), 'utf8');
@@ -254,6 +255,11 @@ test('marketplace policies grant tenant-scoped admins access only to their tenan
   assert.match(
     marketplaceTenantAdminAccess,
     /CREATE POLICY marketplace_media_write[\s\S]*?app_platform_tenant_has_user\(l\.seller_user_id\)/,
+  );
+  assert.match(marketplaceTenantScope, /DROP POLICY IF EXISTS platform_tenant_scope ON marketplace_listings/);
+  assert.match(
+    marketplaceTenantScope,
+    /CREATE POLICY marketplace_listings_platform_tenant_scope[\s\S]*?app_platform_tenant_has_user\(seller_user_id\)[\s\S]*?source_agent_id IS NULL OR app_can_access_agent\(source_agent_id\)/,
   );
 });
 
