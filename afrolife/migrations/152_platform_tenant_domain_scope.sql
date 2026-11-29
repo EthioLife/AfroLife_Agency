@@ -1,3 +1,5 @@
+ALTER TABLE platform_tenant_users NO FORCE ROW LEVEL SECURITY;
+
 CREATE OR REPLACE FUNCTION app_platform_tenant_id() RETURNS uuid
 LANGUAGE sql STABLE AS $$
   SELECT nullif(current_setting('app.platform_tenant_id',true),'')::uuid
