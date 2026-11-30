@@ -317,6 +317,16 @@ test('Global Admin provisions Super and Master Agents while Super and Master Age
   }, platformTenantHeaders);
   assert.equal(masterOffboard.status, 200, JSON.stringify(masterOffboard.body));
   assert.equal(masterOffboard.body.active, false);
+  const masterBusinessTenant = await db.query(
+    `SELECT entity.status AS entity_status, member.status AS owner_membership_status
+     FROM platform_business_tenants entity
+     JOIN platform_business_tenant_members member
+       ON member.tenant_id=entity.id AND member.user_id=entity.owner_user_id
+     WHERE entity.owner_user_id=$1`,
+    [superOwnedMaster.id],
+  );
+  assert.equal(masterBusinessTenant.rows[0].entity_status, 'suspended');
+  assert.equal(masterBusinessTenant.rows[0].owner_membership_status, 'inactive');
 });
 
 test('Global Admin tenant onboarding creates and reads a provisioning tenant end to end', async () => {

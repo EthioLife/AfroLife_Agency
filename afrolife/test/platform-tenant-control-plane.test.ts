@@ -235,6 +235,18 @@ test('offboarded tenant agents remain visible and reactivatable only to their as
   assert.match(runtimePrivileges, /app_is_pending_global_admin_promotion\(uuid\)/);
 });
 
+test('assigned Super Admin agent offboarding can only suspend that agent entity', async () => {
+  const migration = await readFile(
+    new URL('../migrations/167_allow_assigned_agent_offboarding_suspend.sql', import.meta.url),
+    'utf8',
+  );
+  assert.match(
+    migration,
+    /NEW\.status IS DISTINCT FROM OLD\.status[\s\S]*?NEW\.status='suspended'[\s\S]*?OLD\.status IN \('onboarding','active'\)[\s\S]*?owner\.active=false[\s\S]*?member\.tenant_id=app_platform_tenant_id\(\)[\s\S]*?member\.user_id=OLD\.owner_user_id[\s\S]*?member\.status='active'[\s\S]*?assigned\.user_id=app_user_id\(\)/,
+  );
+  assert.match(migration, /RAISE EXCEPTION 'Super Admins may only link an entity to an assigned platform tenant'/);
+});
+
 test('tenant user migration safely replaces the existing tenant event policy', async () => {
   const migration = await readFile(
     new URL('../migrations/151_platform_tenant_user_entity_scope.sql', import.meta.url),
