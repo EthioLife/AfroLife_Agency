@@ -167,7 +167,7 @@ const ACCOUNT_ROLE_GROUPS = {
 function editableAccountRoles(user, actor) {
   if (user.id === actor.id) return [];
   if (actor.role === 'super_admin'
-    && (user.created_by !== actor.id || !ACCOUNT_ROLE_GROUPS.agents.includes(user.role))) return [];
+    && !ACCOUNT_ROLE_GROUPS.agents.includes(user.role)) return [];
   return Object.values(ACCOUNT_ROLE_GROUPS).find((roles) => roles.includes(user.role)) ?? [];
 }
 
@@ -6142,7 +6142,7 @@ function renderCommissions() {
 
 function renderAgents() {
   const wrap = node('div');
-  wrap.append(sectionHeading('Agent management', "Review agent activity and set optional profile focus across the Super Agent and Master Agent network. Profile focus does not limit an agent's services."));
+  wrap.append(sectionHeading('Agent management', "Review agents in your authorized management scope, maintain their profile focus, and track their activity. Profile focus does not limit an agent's services."));
   for (const tenant of state.agentBusinessTenants ?? []) {
     wrap.append(card(`${tenant.display_name} · ${tenant.tenant_key}`, `${tenant.tenant_type.replaceAll('_', ' ')} · ${tenant.member_role.replaceAll('_', ' ')} · ${tenant.member_status} · ${tenant.status} · configuration v${tenant.config_version}`, tenant.status));
   }
@@ -6155,7 +6155,7 @@ function renderAgents() {
   if (!state.team.length) list.append(empty('No agents are available in this management scope.'));
   for (const agent of state.team) {
     const item = card(agent.legal_name, `${roleLabel(agent.role)} · ${agent.active ? 'active' : 'inactive'} · Leads ${agent.lead_count} · Contracts ${agent.contract_count} · Listings ${agent.property_count} · Profile focus: ${services[agent.service_specialization] ?? 'General agent'}`);
-    if (agent.id !== state.user.id && (isPlatformAdmin() || agent.parent_id === state.user.id)) {
+    if (agent.active && agent.id !== state.user.id && (isPlatformAdmin() || agent.parent_id === state.user.id)) {
       const select = document.createElement('select');
       select.dataset.agentSpecialization = agent.id;
       for (const [value, label] of [['', 'General agent'], ...Object.entries(services)]) {
@@ -6165,9 +6165,17 @@ function renderAgents() {
       }
       item.append(select, button('Save profile focus', 'agent-specialization', 'button button-outline', { id: agent.id }));
     }
+    if (state.user.role === 'super_admin' && agent.active
+      && ['master_agent', 'field_agent'].includes(agent.role)
+      && state.user.id !== agent.id) {
+      item.append(button('Offboard agent', 'user-deactivate', 'button button-outline', { id: agent.id }));
+    }
     list.append(item);
   }
   wrap.append(list);
+  if (state.user.role === 'super_admin') {
+    wrap.append(button('Open agent onboarding & account maintenance', 'open-panel', 'button button-primary', { panel: 'admin' }));
+  }
   return wrap;
 }
 
@@ -7514,7 +7522,7 @@ function renderAdmin() {
   const isGlobalAdmin = state.user.role === 'global_admin';
   const isBusinessManager=state.user.role==='corporate_business_manager';
   const canProvisionAgents = isGlobalAdmin || state.user.role === 'super_admin' || state.user.role === 'master_agent' || isBusinessManager;
-  wrap.append(sectionHeading(isAdmin ? isGlobalAdmin ? 'Global System Administration' : 'Super Admin · Assigned entity management' : isBusinessManager ? 'Business manager workspace' : 'Compliance review', isAdmin ? isGlobalAdmin ? 'Configure platform services, packages, tenant boundaries, global identity, access, and operations.' : 'Manage only assigned business entities and the modules approved for them by the Global System Admin.' : isBusinessManager ? 'Manage business operations and review marketplace submissions.' : 'Review account verification before activation.'));
+  wrap.append(sectionHeading(isAdmin ? isGlobalAdmin ? 'Global System Administration' : 'Super Admin · Agent & assigned tenant operations' : isBusinessManager ? 'Business manager workspace' : 'Compliance review', isAdmin ? isGlobalAdmin ? 'Configure platform services, packages, tenant boundaries, global identity, access, and operations.' : 'Onboard, maintain, and offboard agents within assigned active tenants, and manage approved business entities.' : isBusinessManager ? 'Manage business operations and review marketplace submissions.' : 'Review account verification before activation.'));
   if (isGlobalAdmin) {
     const supportAccess = node('section', undefined, 'panel form-card');
     supportAccess.style.marginTop = '20px';
@@ -7738,14 +7746,16 @@ function renderAdmin() {
     }
     wrap.append(identities);
   }
-  if (state.user.role !== 'super_admin' && canProvisionAgents) {
+  if (canProvisionAgents) {
     const form = node('form', undefined, 'panel form-card inline-form');
     form.dataset.form = 'user';
     const title = node('h3', 'Account details'); title.className = 'span-2'; form.append(title);
     form.append(field('Legal name', 'legal_name').label, field('Phone', 'phone', 'tel', true, { placeholder: '0911 234 567' }).label);
-    const role = field('Role', 'role', 'select');
+    const role = field(state.user.role === 'super_admin' ? 'Agent onboarding template' : 'Role', 'role', 'select');
     const accountRoles = isGlobalAdmin
       ? [['super_admin','Super Admin'],['corporate_business_manager','Business Admin'],['master_agent','Master agent'],['field_agent','Field agent'],['compliance','Compliance'],['finance','Finance'],['finance_manager','Finance manager'],['customer','Customer'],['worker','Worker'],['property_owner','Property owner'],['property_vendor','Property vendor']]
+      : state.user.role === 'super_admin'
+        ? [['master_agent','Master Agent template'],['field_agent','Direct Agent (Field Agent) template']]
       : state.user.role === 'master_agent'
         ? [['field_agent','Sub-agent (Field agent)']]
         : [['master_agent','Master agent'],['field_agent','Field agent']];
@@ -7781,11 +7791,19 @@ function renderAdmin() {
       const option = node('option', state.user.legal_name); option.value = state.user.id; parent.input.append(option);
       parent.input.value = state.user.id;
     } else {
-      for (const user of state.users.filter((item) => item.role === 'master_agent' && item.active && (isGlobalAdmin || item.created_by === state.user.id))) { const option = node('option', user.legal_name); option.value = user.id; parent.input.append(option); }
+      for (const user of state.users.filter((item) => item.role === 'master_agent' && item.active
+        && (isGlobalAdmin || state.user.role === 'super_admin' || item.created_by === state.user.id))) {
+        const option = node('option', user.legal_name); option.value = user.id; parent.input.append(option);
+      }
     }
     form.append(parent.label);
     form.append(field('Email', 'email', 'email', false).label);
-    form.append(button('Create account', 'submit', 'button button-primary span-2'));
+    const submit = button(state.user.role === 'super_admin' ? 'Create agent account' : 'Create account', 'submit', 'button button-primary span-2');
+    if (state.user.role === 'super_admin' && !state.platformTenantContextId) {
+      submit.disabled = true;
+      form.append(node('p', 'Select an assigned active platform tenant above before creating Master or Direct Agent accounts.', 'span-2 muted'));
+    }
+    form.append(submit);
     const updateProvisioningRequirements = () => {
       const agentRole = ['master_agent', 'field_agent'].includes(role.input.value);
       const fieldAgentRole = role.input.value === 'field_agent';
@@ -7811,14 +7829,26 @@ function renderAdmin() {
     };
     role.input.addEventListener('change', updateProvisioningRequirements);
     updateProvisioningRequirements();
-    if (isGlobalAdmin) {
+    if (isGlobalAdmin || state.user.role === 'super_admin') {
       const onboarding = node('section', undefined, 'panel form-card admin-onboarding-section');
       onboarding.dataset.adminNavigation = 'true';
-      onboarding.append(
-        node('h3', 'Super / Master Agent Onboarding'),
-        node('p', 'Create Super Admin or agent accounts. New agents remain inactive until KYC review and independent activation; Super Admin access also requires tenant assignment.'),
-        form,
-      );
+      if (state.user.role === 'super_admin') {
+        const selectedTenant = state.tenantAdminTenants.find((tenant) =>
+          tenant.id === state.platformTenantContextId && tenant.status === 'active');
+        onboarding.append(
+          node('h3', 'Master Agent & Direct Agent onboarding'),
+          node('p', selectedTenant
+            ? `Create agents within ${selectedTenant.display_name}. Master Agent accounts lead a territory; Direct Agents (Field Agents) must report to an active Master Agent in the same territory. Accounts require KYC review and independent activation.`
+            : 'Select an assigned active platform tenant in Assigned business entities before creating agents.'),
+          form,
+        );
+      } else {
+        onboarding.append(
+          node('h3', 'Super / Master Agent Onboarding'),
+          node('p', 'Create Super Admin or agent accounts. New agents remain inactive until KYC review and independent activation; Super Admin access also requires tenant assignment.'),
+          form,
+        );
+      }
       wrap.append(onboarding);
     } else {
       columns.append(form);
@@ -7827,10 +7857,11 @@ function renderAdmin() {
   if (state.user.role === 'super_admin') wrap.append(renderTenantAdminWorkspace());
   const users = node('div', undefined, 'list');
   const visibleUsers = state.users;
+  const listedUsers = state.user.role === 'super_admin' ? visibleUsers : visibleUsers.slice(0, 25);
   if (!visibleUsers.length) {
     users.append(empty('No accounts to display.'));
   }
-  for (const user of visibleUsers.slice(0, 25)) {
+  for (const user of listedUsers) {
     const kycDocumentCount = getKycDocumentCount(user);
     const signupDetails = user.signup_account_type
       ? t('{{phone}} · {{role}} · {{plan}}', {
@@ -7870,8 +7901,7 @@ function renderAdmin() {
           candidate.id !== user.id
           && candidate.role === 'master_agent'
           && candidate.active
-          && String(candidate.territory_id) === String(user.territory_id)
-          && (state.user.role !== 'super_admin' || candidate.created_by === state.user.id))) {
+          && String(candidate.territory_id) === String(user.territory_id))) {
           const option = node('option', candidate.legal_name);
           option.value = candidate.id;
           parent.input.append(option);
@@ -7901,11 +7931,16 @@ function renderAdmin() {
       item.append(button('Verify KYC', 'user-kyc', 'button button-primary', { id: user.id, decision: 'verified' }));
       item.append(button('Reject', 'user-kyc', 'button button-outline', { id: user.id, decision: 'rejected' }));
     }
+    const isAgentAccount = ACCOUNT_ROLE_GROUPS.agents.includes(user.role);
     const canActivateUser = !user.active
       && user.created_by !== state.user.id
-      && (isGlobalAdmin || (state.user.role === 'super_admin' && user.role === 'super_admin'));
+      && (isGlobalAdmin || (state.user.role === 'super_admin'
+        && (user.role === 'super_admin' || isAgentAccount)));
     if (canActivateUser) item.append(button('Activate', 'user-activate', 'button button-primary', { id: user.id }));
-    if (isGlobalAdmin && user.active && user.id !== state.user.id) item.append(button('Deactivate', 'user-deactivate', 'button button-outline', { id: user.id }));
+    if ((isGlobalAdmin || (state.user.role === 'super_admin' && isAgentAccount))
+      && user.active && user.id !== state.user.id) {
+      item.append(button('Offboard agent', 'user-deactivate', 'button button-outline', { id: user.id }));
+    }
     users.append(item);
   }
   if (isAdmin || isBusinessManager || state.user.role === 'compliance') columns.append(users);
@@ -9660,6 +9695,12 @@ async function submitForm(form) {
     delete form.dataset.idempotencyKey;
   } else if (form.dataset.form === 'user') {
     const payload = { ...values };
+    if (state.user.role === 'super_admin') {
+      if (!state.platformTenantContextId) {
+        throw new Error('Select an assigned active platform tenant before creating an agent account.');
+      }
+      payload.platform_tenant_id = state.platformTenantContextId;
+    }
     if (['master_agent', 'field_agent'].includes(payload.role)) {
       if (!payload.territory_id) throw new Error('Choose a territory before creating an agent account.');
       if (!payload.requested_plan) throw new Error('Choose an agent service plan before creating an agent account.');
@@ -12172,8 +12213,11 @@ document.addEventListener('click', async (event) => {
     const endpoint = name === 'user-activate' ? 'activate' : 'deactivate';
     const reason = name === 'user-activate'
       ? window.prompt(t('Record why this account is approved for activation (at least 10 characters).'))
-      : null;
-    if (name === 'user-activate' && (!reason || reason.trim().length < 10)) return;
+      : state.user.role === 'super_admin'
+        ? window.prompt(t('Record the reason for offboarding this agent (at least 10 characters).'))
+        : null;
+    if ((name === 'user-activate' || state.user.role === 'super_admin')
+      && (!reason || reason.trim().length < 10)) return;
     api(`/users/${id}/${endpoint}`, { method: 'POST', body: JSON.stringify(reason ? { reason: reason.trim() } : {}) })
       .then(async () => { showAlert(`Account ${name === 'user-activate' ? 'activated' : 'deactivated'}.`); await refresh(); })
       .catch((error) => showAlert(error.message, true));

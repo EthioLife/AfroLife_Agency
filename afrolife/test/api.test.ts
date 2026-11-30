@@ -193,11 +193,23 @@ test('Global Admin provisions Super and Master Agents while Super and Master Age
   assert.equal(onboardedMaster.body.user.active, false);
   assert.equal(typeof onboardedMaster.body.signup_upload_token, 'string');
 
+  assert.ok(platformTenantId, 'The Super Admin agent lifecycle test requires its assigned platform tenant.');
+  const platformTenantHeaders = { 'x-afrolife-platform-tenant-id': platformTenantId };
+  const superOnboardedMaster = await call(admin, 'POST', '/users', {
+    legal_name: `Super Admin Master Agent ${run}`,
+    phone: uniquePhone(),
+    role: 'master_agent',
+    territory_id: tid,
+    requested_plan: 'free',
+    platform_tenant_id: platformTenantId,
+  }, platformTenantHeaders);
+  assert.equal(superOnboardedMaster.status, 201, JSON.stringify(superOnboardedMaster.body));
+  assert.equal(superOnboardedMaster.body.user.role, 'master_agent');
+  assert.equal(superOnboardedMaster.body.user.active, false);
+
   const superOwnedMaster = await mkUser('master_agent', 95);
   await db.query('UPDATE users SET created_by=$1,territory_id=$2 WHERE id=$3', [admin.id, tid, superOwnedMaster.id]);
   await db.query("INSERT INTO agents (id,agent_type,parent_id,territory_id) VALUES ($1,'master',NULL,$2)", [superOwnedMaster.id, tid]);
-  assert.ok(platformTenantId, 'The Super Admin provisioning test requires its assigned platform tenant.');
-  const platformTenantHeaders = { 'x-afrolife-platform-tenant-id': platformTenantId };
   await db.query(
     `INSERT INTO platform_tenant_users(tenant_id,user_id,assigned_by,status)
      VALUES($1,$2,$3,'active')`,
@@ -262,6 +274,49 @@ test('Global Admin provisions Super and Master Agents while Super and Master Age
     requested_plan: 'free',
   });
   assert.equal(deniedMasterTier.status, 403);
+
+  const offboardedField = await mkUser('field_agent', 98);
+  await db.query(
+    "INSERT INTO agents (id,agent_type,parent_id,territory_id) VALUES ($1,'field',$2,$3)",
+    [offboardedField.id, superOwnedMaster.id, tid],
+  );
+  await db.query(
+    `INSERT INTO platform_tenant_users(tenant_id,user_id,assigned_by,status)
+     VALUES($1,$2,$3,'active')`,
+    [platformTenantId, offboardedField.id, admin.id],
+  );
+  const offboardReason = 'Integration test account lifecycle';
+  const outOfTenantOffboard = await call(admin, 'POST', `/users/${otherMaster.id}/deactivate`, {
+    reason: offboardReason,
+  }, platformTenantHeaders);
+  assert.equal(outOfTenantOffboard.status, 404);
+  const blockedMasterOffboard = await call(admin, 'POST', `/users/${superOwnedMaster.id}/deactivate`, {
+    reason: offboardReason,
+  }, platformTenantHeaders);
+  assert.equal(blockedMasterOffboard.status, 409);
+
+  const fieldOffboard = await call(admin, 'POST', `/users/${offboardedField.id}/deactivate`, {
+    reason: offboardReason,
+  }, platformTenantHeaders);
+  assert.equal(fieldOffboard.status, 200, JSON.stringify(fieldOffboard.body));
+  assert.equal(fieldOffboard.body.active, false);
+  const fieldLifecycle = await db.query(
+    `SELECT u.active, member.status AS membership_status, session.revoked_at
+     FROM users u
+     JOIN platform_tenant_users member ON member.user_id=u.id AND member.tenant_id=$2
+     JOIN auth_sessions session ON session.user_id=u.id
+     WHERE u.id=$1`,
+    [offboardedField.id, platformTenantId],
+  );
+  assert.equal(fieldLifecycle.rows[0].active, false);
+  assert.equal(fieldLifecycle.rows[0].membership_status, 'inactive');
+  assert.ok(fieldLifecycle.rows[0].revoked_at);
+
+  const masterOffboard = await call(admin, 'POST', `/users/${superOwnedMaster.id}/deactivate`, {
+    reason: offboardReason,
+  }, platformTenantHeaders);
+  assert.equal(masterOffboard.status, 200, JSON.stringify(masterOffboard.body));
+  assert.equal(masterOffboard.body.active, false);
 });
 
 test('Global Admin tenant onboarding creates and reads a provisioning tenant end to end', async () => {

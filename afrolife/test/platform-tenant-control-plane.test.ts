@@ -147,6 +147,21 @@ test('Super Admin configuration stays scoped to assigned tenant modules', async 
   assert.match(server, /req\.user!\.role === 'super_admin' && req\.query\.platform_tenant_id === undefined/);
 });
 
+test('Super Admin UI exposes tenant-scoped Master and Direct Agent lifecycle templates', async () => {
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const admin = await readFile(new URL('../src/admin.ts', import.meta.url), 'utf8');
+  assert.match(app, /Agent onboarding template/);
+  assert.match(app, /Master Agent template/);
+  assert.match(app, /Direct Agent \(Field Agent\) template/);
+  assert.match(app, /payload\.platform_tenant_id = state\.platformTenantContextId/);
+  assert.match(app, /Offboard agent/);
+  assert.match(app, /Open agent onboarding & account maintenance/);
+  assert.match(admin, /adminRouter\.post\('\/users\/:id\/activate'[\s\S]*?requireSuperAdminTenantContext/);
+  assert.match(admin, /adminRouter\.post\('\/users\/:id\/deactivate'[\s\S]*?requireSuperAdminTenantContext/);
+  assert.match(admin, /Direct Agents in the selected tenant/);
+  assert.match(admin, /Reassign or offboard this Master Agent’s active Direct Agents/);
+});
+
 test('Super Admin login selects tenant context before querying tenant-gated services', async () => {
   const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
   const loadWorkspace = app.slice(
@@ -203,6 +218,16 @@ test('users RLS is active and preserves scoped authentication and onboarding pat
   assert.match(admin, /member\.tenant_id=\$3 AND member\.user_id=u\.id/);
   assert.match(admin, /\(\$1::text='super_admin' AND u\.role='super_admin'\)/);
   assert.match(admin, /set_config\('app\.user_creation_id'/);
+});
+
+test('offboarded tenant agents remain visible and reactivatable only to their assigned Super Admin', async () => {
+  const migration = await readFile(
+    new URL('../migrations/166_platform_tenant_agent_reactivation.sql', import.meta.url),
+    'utf8',
+  );
+  assert.match(migration, /ALTER POLICY users_platform_tenant_scope ON users[\s\S]*member\.tenant_id=app_platform_tenant_id\(\)[\s\S]*member\.user_id=users\.id/);
+  assert.match(migration, /CREATE POLICY users_assigned_platform_tenant_lifecycle_read ON users FOR SELECT[\s\S]*assigned\.user_id=app_user_id\(\)/);
+  assert.match(migration, /CREATE POLICY users_assigned_platform_tenant_lifecycle_update ON users FOR UPDATE[\s\S]*WITH CHECK[\s\S]*assigned\.user_id=app_user_id\(\)/);
   const runtimePrivileges = await readFile(
     new URL('../scripts/agency-domain-runtime-privileges.ps1', import.meta.url),
     'utf8',

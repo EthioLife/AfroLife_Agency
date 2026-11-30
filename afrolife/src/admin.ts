@@ -2744,11 +2744,11 @@ adminRouter.get('/users', requireRole('global_admin', 'compliance', 'corporate_b
      FROM users u LEFT JOIN user_signups s ON s.user_id = u.id LEFT JOIN agents a ON a.id = u.id
      WHERE $1::text IN ('global_admin','compliance')
         OR ($1::text='super_admin' AND u.role='super_admin')
-        OR u.created_by=$2
         OR ($1::text='super_admin' AND EXISTS (
           SELECT 1 FROM platform_tenant_users member
-          WHERE member.tenant_id=$3 AND member.user_id=u.id AND member.status='active'
+          WHERE member.tenant_id=$3 AND member.user_id=u.id
         ))
+        OR ($1::text<>'super_admin' AND u.created_by=$2)
      ORDER BY u.created_at DESC LIMIT 300`,
     [req.user!.role,req.user!.id,req.user!.platformTenantId ?? null],
   )).rows);
@@ -2779,12 +2779,13 @@ adminRouter.patch('/users/:id/role', requireRole('global_admin', 'super_admin'),
   const result = await withUser(req.user!, async (c) => {
     const target = (await c.query(
       `SELECT id, role, active, created_by, territory_id FROM users
-     WHERE id=$1 AND ($2::text='global_admin' OR (
-       created_by=$3 AND ($2::text<>'super_admin' OR EXISTS (
-         SELECT 1 FROM platform_tenant_users member
-          WHERE member.tenant_id=$4 AND member.user_id=users.id AND member.status='active'
-       ))
-     )) FOR UPDATE`,
+       WHERE id=$1 AND (
+         $2::text='global_admin'
+         OR ($2::text='super_admin' AND role IN ('master_agent','field_agent') AND EXISTS (
+           SELECT 1 FROM platform_tenant_users member
+           WHERE member.tenant_id=$4 AND member.user_id=users.id AND member.status='active'
+         ))
+       ) FOR UPDATE`,
        [userId, req.user!.role, req.user!.id, req.user!.platformTenantId ?? null],
     )).rows[0];
     if (!target) throw new HttpError(404, 'User not found.');
@@ -2820,8 +2821,11 @@ adminRouter.patch('/users/:id/role', requireRole('global_admin', 'super_admin'),
           `SELECT a.id FROM agents a JOIN users u ON u.id=a.id
            WHERE a.id=$1 AND a.id<>$2 AND a.agent_type='master' AND u.role='master_agent'
              AND u.active=true AND a.territory_id=$3
-             AND ($4::text<>'super_admin' OR u.created_by=$5) FOR SHARE`,
-          [body.parent_agent_id, userId, territoryId, req.user!.role, req.user!.id],
+             AND ($4::text<>'super_admin' OR EXISTS (
+               SELECT 1 FROM platform_tenant_users member
+               WHERE member.tenant_id=$6 AND member.user_id=u.id AND member.status='active'
+             )) FOR SHARE`,
+          [body.parent_agent_id, userId, territoryId, req.user!.role, req.user!.id, req.user!.platformTenantId ?? null],
         )).rows[0];
         if (!parent) throw new HttpError(422, 'Choose an active Master Agent in the same territory.');
         parentAgentId = parent.id;
@@ -3187,7 +3191,7 @@ adminRouter.post('/users', requireRole('global_admin','super_admin','master_agen
 }));
 
 // Super Agents administer the network; Master Agents can manage only their own direct field agents.
-adminRouter.get('/agents/team', requireRole('super_admin', 'global_admin', 'master_agent'), h(async (req, res) => {
+adminRouter.get('/agents/team', requireRole('super_admin', 'global_admin', 'master_agent'), requireSuperAdminTenantContext, h(async (req, res) => {
   const team = await withUser(req.user!, async (c) => (await c.query(
     `SELECT u.id, u.legal_name, u.phone, u.role, u.active, u.territory_id,
             a.agent_type, a.parent_id, a.service_specialization,
@@ -3195,22 +3199,31 @@ adminRouter.get('/agents/team', requireRole('super_admin', 'global_admin', 'mast
             (SELECT count(*)::int FROM contracts k WHERE k.source_agent_id = a.id) AS contract_count,
             (SELECT count(*)::int FROM properties p WHERE p.source_agent_id = a.id) AS property_count
      FROM agents a JOIN users u ON u.id = a.id
-     WHERE ($1::boolean OR a.id = $2 OR a.parent_id = $2)
+     WHERE ($1::text='global_admin'
+       OR ($1::text='super_admin' AND EXISTS (
+         SELECT 1 FROM platform_tenant_users member
+         WHERE member.tenant_id=$3 AND member.user_id=a.id
+       ))
+       OR ($1::text='master_agent' AND (a.id=$2 OR a.parent_id=$2)))
      ORDER BY a.agent_type, u.legal_name`,
-    [req.user!.role === 'super_admin' || req.user!.role === 'global_admin', req.user!.id],
+    [req.user!.role, req.user!.id, req.user!.platformTenantId ?? null],
   )).rows);
   res.json(team);
 }));
 
-adminRouter.patch('/agents/:id/specialization', requireRole('super_admin', 'global_admin', 'master_agent'), h(async (req, res) => {
+adminRouter.patch('/agents/:id/specialization', requireRole('super_admin', 'global_admin', 'master_agent'), requireSuperAdminTenantContext, h(async (req, res) => {
   const { service_specialization } = z.object({
     service_specialization: z.enum(['financial_service', 'growth_partnership', 'workforce_property']).nullable(),
   }).parse(req.body);
   const result = await withUser(req.user!, async (c) => {
     const agent = (await c.query(
       `SELECT a.id, a.service_specialization, a.parent_id, u.role
-       FROM agents a JOIN users u ON u.id = a.id WHERE a.id = $1 FOR UPDATE`,
-      [req.params.id],
+       FROM agents a JOIN users u ON u.id = a.id
+       WHERE a.id = $1 AND ($2::text <> 'super_admin' OR EXISTS (
+         SELECT 1 FROM platform_tenant_users member
+         WHERE member.tenant_id=$3 AND member.user_id=a.id AND member.status='active'
+       )) FOR UPDATE`,
+      [req.params.id, req.user!.role, req.user!.platformTenantId ?? null],
     )).rows[0];
     if (!agent) throw new HttpError(404, 'Agent not found');
     if (req.user!.role === 'master_agent' && agent.parent_id !== req.user!.id) throw new HttpError(403, 'Master Agents can update only their own field agents');
@@ -3317,13 +3330,38 @@ adminRouter.post('/users/:id/documents/:documentId/review', requireRole('complia
   res.json(document);
 }));
 
-adminRouter.post('/users/:id/activate', requireRole('global_admin', 'super_admin'), h(async (req, res) => {
+adminRouter.post('/users/:id/activate', requireRole('global_admin', 'super_admin'), requireSuperAdminTenantContext, h(async (req, res) => {
   const { reason } = z.object({ reason: z.string().trim().min(10).max(1000) }).strict().parse(req.body ?? {});
   res.json(await withUser(req.user!, async (c) => {
-    const target = (await c.query('SELECT id, role, active, created_by FROM users WHERE id = $1 FOR UPDATE', [req.params.id])).rows[0];
+    const target = (await c.query(
+      `SELECT id, role, active, created_by FROM users
+       WHERE id=$1 AND (
+         $2::text='global_admin'
+         OR ($2::text='super_admin' AND (
+           role='super_admin'
+           OR (role IN ('master_agent','field_agent') AND EXISTS (
+             SELECT 1 FROM platform_tenant_users member
+             WHERE member.tenant_id=$3 AND member.user_id=users.id
+           ))
+         ))
+       ) FOR UPDATE`,
+      [req.params.id, req.user!.role, req.user!.platformTenantId ?? null],
+    )).rows[0];
     if (!target) throw new HttpError(404, 'User not found');
-    if (req.user!.role === 'super_admin' && target.role !== 'super_admin') {
-      throw new HttpError(403, 'Super Admins may activate only another Super Admin account');
+    const tenantAgentActivation = req.user!.role === 'super_admin'
+      && AGENT_ROLES.includes(target.role);
+    if (target.active) throw new HttpError(409, 'Account is already active');
+    if (tenantAgentActivation) {
+      const membership = (await c.query(
+        `SELECT status FROM platform_tenant_users
+         WHERE tenant_id=$1 AND user_id=$2 FOR UPDATE`,
+        [req.user!.platformTenantId, target.id],
+      )).rows[0];
+      if (!membership) throw new HttpError(404, 'Agent is not assigned to the selected tenant.');
+      const requiredService = PLATFORM_TENANT_ROLE_SERVICES[target.role as keyof typeof PLATFORM_TENANT_ROLE_SERVICES];
+      if (requiredService) {
+        await requirePlatformTenantServiceEntitlement(c, req.user!.platformTenantId!, requiredService);
+      }
     }
     if (target.role === 'global_admin' && req.user!.role !== 'global_admin') {
       throw new HttpError(403, 'Only a different Global Admin can activate a Global Admin account');
@@ -3362,6 +3400,13 @@ adminRouter.post('/users/:id/activate', requireRole('global_admin', 'super_admin
         [vendor.id, req.params.id, req.user!.id, vendor.tenant_system_id],
       );
     }
+    if (tenantAgentActivation) {
+      await c.query(
+        `UPDATE platform_tenant_users SET status='active',updated_at=now()
+         WHERE tenant_id=$1 AND user_id=$2`,
+        [req.user!.platformTenantId, target.id],
+      );
+    }
     await c.query("SELECT set_config('app.access_change_reason',$1,true)", [reason]);
     const r = await c.query('UPDATE users SET active = true WHERE id = $1 RETURNING id, active', [req.params.id]);
     if (!r.rowCount) throw new HttpError(404, 'User not found');
@@ -3379,20 +3424,60 @@ adminRouter.post('/users/:id/activate', requireRole('global_admin', 'super_admin
   }));
 }));
 
-adminRouter.post('/users/:id/deactivate', requireRole('global_admin'), h(async (req, res) => {
-  const { reason } = z.object({ reason: z.string().trim().min(10).max(1000).optional() }).strict().parse(req.body ?? {});
+adminRouter.post('/users/:id/deactivate', requireRole('global_admin', 'super_admin'), requireSuperAdminTenantContext, h(async (req, res) => {
+  const { reason } = z.object({
+    reason: req.user!.role === 'super_admin'
+      ? z.string().trim().min(10).max(1000)
+      : z.string().trim().min(10).max(1000).optional(),
+  }).strict().parse(req.body ?? {});
   if (req.params.id === req.user!.id) throw new HttpError(409, 'You cannot deactivate yourself');
   res.json(await withUser(req.user!, async (c) => {
-    const target = (await c.query('SELECT role FROM users WHERE id = $1 FOR UPDATE', [req.params.id])).rows[0];
+    const target = (await c.query('SELECT id,role,active FROM users WHERE id = $1 FOR UPDATE', [req.params.id])).rows[0];
     if (!target) throw new HttpError(404, 'User not found');
     if (target.role === 'global_admin' && req.user!.role !== 'global_admin') {
       throw new HttpError(403, 'Only a Global Admin can deactivate a Global Admin account');
     }
+    if (req.user!.role === 'super_admin') {
+      if (!AGENT_ROLES.includes(target.role)) {
+        throw new HttpError(403, 'Super Admins may offboard only Master Agents and Direct Agents in the selected tenant.');
+      }
+      const membership = (await c.query(
+        `SELECT status FROM platform_tenant_users
+         WHERE tenant_id=$1 AND user_id=$2 FOR UPDATE`,
+        [req.user!.platformTenantId, target.id],
+      )).rows[0];
+      if (!membership || membership.status !== 'active') {
+        throw new HttpError(404, 'Active agent assignment not found in the selected tenant.');
+      }
+      if (target.role === 'master_agent') {
+        const activeChildren = await c.query(
+          `SELECT 1 FROM agents child
+           JOIN users child_user ON child_user.id=child.id
+           WHERE child.parent_id=$1 AND child_user.active LIMIT 1`,
+          [target.id],
+        );
+        if (activeChildren.rowCount) {
+          throw new HttpError(409, 'Reassign or offboard this Master Agent’s active Direct Agents before offboarding the Master Agent.');
+        }
+      }
+    }
+    if (!target.active) throw new HttpError(409, 'Account is already inactive');
     await c.query("SELECT set_config('app.access_change_reason',$1,true)", [reason ?? 'Account deactivated through the authorized Super Admin workflow']);
     const r = await c.query('UPDATE users SET active = false WHERE id = $1 RETURNING id, active', [req.params.id]);
     if (!r.rowCount) throw new HttpError(404, 'User not found');
+    if (req.user!.role === 'super_admin') {
+      await c.query(
+        `UPDATE platform_tenant_users SET status='inactive',updated_at=now()
+         WHERE tenant_id=$1 AND user_id=$2`,
+        [req.user!.platformTenantId, target.id],
+      );
+    }
+    await c.query('UPDATE auth_sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL', [target.id]);
     await c.query('UPDATE auth_trusted_devices SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL', [req.params.id]);
-    await audit(c, req.user!.id, 'user_deactivated', 'user', String(req.params.id));
+    await audit(c, req.user!.id, 'user_deactivated', 'user', String(req.params.id), null, {
+      reason: reason ?? 'Account deactivated through the authorized Super Admin workflow',
+      platform_tenant_id: req.user!.role === 'super_admin' ? req.user!.platformTenantId : null,
+    });
     return r.rows[0];
   }));
   invalidateUser(String(req.params.id)); // takes effect immediately on this server, within AUTH_CACHE_MS elsewhere
