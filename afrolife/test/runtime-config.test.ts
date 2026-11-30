@@ -2,7 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { adminPortalConfig, enabledWorkspaceModules, isAdminPortalHost, isAdminPortalRequest, loadRuntimeConfig, privateObjectStorageConfig, sessionIdleTimeoutMinutes, WORKSPACE_MODULES } from '../src/runtime-config.js';
+import {
+  adminPortalConfig,
+  enabledWorkspaceModules,
+  isAdminPortalHost,
+  isAdminPortalRequest,
+  loadRuntimeConfig,
+  privateObjectStorageConfig,
+  sessionIdleTimeoutMinutes,
+  WORKSPACE_MODULES,
+  workspaceModulesAvailableForServices,
+} from '../src/runtime-config.js';
 
 const safeProductionEnvironment = {
   NODE_ENV: 'production',
@@ -55,6 +65,47 @@ test('workspace module visibility is an optional validated deployment allowlist'
   assert.deepEqual(enabledWorkspaceModules({ AFROLIFE_ENABLED_MODULES: 'global-bi' }), ['global-bi']);
   assert.throws(() => enabledWorkspaceModules({ AFROLIFE_ENABLED_MODULES: 'leads,unknown' }), /unknown module/);
   assert.throws(() => enabledWorkspaceModules({ AFROLIFE_ENABLED_MODULES: 'leads,leads' }), /duplicate modules/);
+});
+
+test('workspace modules are hidden when their service is disabled or unhealthy', () => {
+  const modules = [
+    'leads', 'workers', 'requests', 'properties', 'rent', 'mfi',
+    'accounting', 'edir', 'insurance', 'global-bi', 'learning',
+  ] as const;
+  const services = [
+    { id: 'workforce-management', status: 'available' },
+    { id: 'staffing', status: 'integrated' },
+    { id: 'property-management', status: 'unavailable' },
+    { id: 'mfi', status: 'available' },
+    { id: 'accounting-internal', status: 'available' },
+    { id: 'accounting-subscriber', status: 'disabled' },
+    { id: 'edir', status: 'disabled' },
+    { id: 'insurance', status: 'available' },
+    { id: 'global-bi', status: 'unavailable' },
+  ];
+
+  assert.deepEqual(
+    workspaceModulesAvailableForServices(modules, services, {
+      mfiPilotEnabled: true,
+      accountingServiceId: 'accounting-internal',
+    }),
+    ['leads', 'workers', 'requests', 'mfi', 'accounting', 'insurance', 'learning'],
+  );
+  assert.deepEqual(
+    workspaceModulesAvailableForServices(modules, services, {
+      mfiPilotEnabled: false,
+      accountingServiceId: 'accounting-subscriber',
+    }),
+    ['leads', 'workers', 'requests', 'insurance', 'learning'],
+  );
+
+  const server = readFileSync(new URL('../src/server.ts', import.meta.url), 'utf8');
+  assert.match(server, /getWorkspaceServiceStatus\(workspaceServiceProbes\(\)\)/);
+  assert.match(server, /workspaceModulesAvailableForServices\(/);
+  assert.match(server, /mfiPilotEnabled: availableModules\.includes\('mfi'\)/);
+  assert.match(server, /edirEnabled: availableModules\.includes\('edir'\)/);
+  assert.match(server, /accountingEnabled: availableModules\.includes\('accounting'\)/);
+  assert.match(server, /globalBiEnabled: availableModules\.includes\('global-bi'\)/);
 });
 
 test('Admin/Staff portal requires a distinct secure hostname and matches it exactly', () => {
