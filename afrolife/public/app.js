@@ -1602,7 +1602,24 @@ async function loadWorkspace() {
   accessModeTools.hidden = state.accessOptions.length < 2;
   $('#access-mode-choice').hidden = true;
   startSessionActivity(state.user.session_idle_timeout_minutes ?? 30);
-  state.propertyTenantMemberships = await api('/property/tenant-systems/mine');
+  if (state.user.role === 'super_admin') {
+    state.tenantAdminTenants = await api('/platform/my-tenants');
+    const activeTenantIds = state.tenantAdminTenants
+      .filter((tenant) => tenant.status === 'active')
+      .map((tenant) => tenant.id);
+    if (!activeTenantIds.includes(state.platformTenantContextId)) {
+      state.platformTenantContextId = activeTenantIds.length === 1 ? activeTenantIds[0] : null;
+    }
+  }
+  const propertyServiceEnabled = state.user.role !== 'super_admin'
+    || state.tenantAdminTenants.some((tenant) =>
+      tenant.id === state.platformTenantContextId
+      && tenant.status === 'active'
+      && Array.isArray(tenant.enabled_services)
+      && tenant.enabled_services.includes('property'));
+  state.propertyTenantMemberships = propertyServiceEnabled
+    ? await api('/property/tenant-systems/mine')
+    : [];
   state.propertyTenantSupportGrants = state.user.role === 'global_admin'
     ? await api('/property/tenant-support-grants/mine')
     : [];
@@ -1634,15 +1651,6 @@ async function loadWorkspace() {
   const assignedDataTenantIds = state.myDataCapabilities.map((entry) => entry.tenant_id);
   if (!assignedDataTenantIds.includes(state.dataAdminTenantId)) {
     state.dataAdminTenantId = assignedDataTenantIds.length === 1 ? assignedDataTenantIds[0] : null;
-  }
-  if (state.user.role === 'super_admin') {
-    state.tenantAdminTenants = await api('/platform/my-tenants');
-    const activeTenantIds = state.tenantAdminTenants
-      .filter((tenant) => tenant.status === 'active')
-      .map((tenant) => tenant.id);
-    if (!activeTenantIds.includes(state.platformTenantContextId)) {
-      state.platformTenantContextId = activeTenantIds.length === 1 ? activeTenantIds[0] : null;
-    }
   }
   const featurePath = state.platformTenantContextId
     ? `/features?platform_tenant_id=${encodeURIComponent(state.platformTenantContextId)}`

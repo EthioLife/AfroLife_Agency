@@ -147,6 +147,26 @@ test('Super Admin configuration stays scoped to assigned tenant modules', async 
   assert.match(server, /req\.user!\.role === 'super_admin' && req\.query\.platform_tenant_id === undefined/);
 });
 
+test('Super Admin login selects tenant context before querying tenant-gated services', async () => {
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const loadWorkspace = app.slice(
+    app.indexOf('async function loadWorkspace()'),
+    app.indexOf('\nasync function getOptional'),
+  );
+  const tenantLookup = loadWorkspace.indexOf("state.tenantAdminTenants = await api('/platform/my-tenants')");
+  const propertyMembershipLookup = loadWorkspace.indexOf("await api('/property/tenant-systems/mine')");
+
+  assert.ok(tenantLookup >= 0, 'Super Admin tenant assignments must load during sign-in');
+  assert.ok(
+    propertyMembershipLookup > tenantLookup,
+    'platform tenant context must be resolved before tenant-gated property APIs are called',
+  );
+  assert.match(
+    loadWorkspace,
+    /const propertyServiceEnabled = state\.user\.role !== 'super_admin'[\s\S]*?tenant\.enabled_services\.includes\('property'\)[\s\S]*?propertyServiceEnabled\s*\?\s*await api\('\/property\/tenant-systems\/mine'\)\s*:\s*\[\]/,
+  );
+});
+
 test('platform tenant context scopes domain records through restrictive RLS policies', async () => {
   const migration = await readFile(
     new URL('../migrations/152_platform_tenant_domain_scope.sql', import.meta.url),
