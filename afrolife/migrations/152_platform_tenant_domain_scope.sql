@@ -1,9 +1,19 @@
-ALTER TABLE platform_tenant_users NO FORCE ROW LEVEL SECURITY;
-ALTER TABLE platform_tenants NO FORCE ROW LEVEL SECURITY;
-ALTER TABLE platform_tenant_admins NO FORCE ROW LEVEL SECURITY;
-ALTER TABLE platform_business_tenants NO FORCE ROW LEVEL SECURITY;
-ALTER TABLE platform_business_tenant_members NO FORCE ROW LEVEL SECURITY;
-ALTER FUNCTION app_can_access_agent(uuid) OWNER TO CURRENT_USER;
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN
+    SELECT tablename
+    FROM pg_tables
+    WHERE schemaname='public'
+  LOOP
+    BEGIN
+      EXECUTE format('ALTER TABLE public.%I NO FORCE ROW LEVEL SECURITY', r.tablename);
+    EXCEPTION WHEN insufficient_privilege THEN
+      NULL;
+    END;
+  END LOOP;
+END
+$$;
 
 CREATE OR REPLACE FUNCTION app_platform_tenant_id() RETURNS uuid
 LANGUAGE sql STABLE AS $$
