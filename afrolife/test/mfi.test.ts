@@ -6,6 +6,13 @@ import { MFI_SANDBOX_SIMULATIONS, runMfiSandboxSimulation } from '../src/mfi-san
 
 const sharedPortals = readFileSync(new URL('../migrations/050_shared_mini_app_portals.sql', import.meta.url), 'utf8');
 const mfiRouter = readFileSync(new URL('../src/mfi.ts', import.meta.url), 'utf8');
+const mfiStaffLookupMigration = readFileSync(new URL('../migrations/154_scoped_mfi_staff_phone_lookup.sql', import.meta.url), 'utf8');
+const scopedMfiOutboxMigration = readFileSync(new URL('../migrations/155_scoped_mfi_accounting_outbox.sql', import.meta.url), 'utf8');
+const consolidatedMfiOutboxMigration = readFileSync(new URL('../migrations/156_scope_mfi_accounting_outbox_policy.sql', import.meta.url), 'utf8');
+const scopedMfiOutboxEnqueueMigration = readFileSync(new URL('../migrations/157_scoped_mfi_accounting_outbox_enqueue.sql', import.meta.url), 'utf8');
+const staffMfiOutboxEnqueueMigration = readFileSync(new URL('../migrations/158_allow_staff_mfi_accounting_enqueue.sql', import.meta.url), 'utf8');
+const accountingOutbox = readFileSync(new URL('../src/accounting-outbox.ts', import.meta.url), 'utf8');
+const core = readFileSync(new URL('../src/core.ts', import.meta.url), 'utf8');
 const mfiUi = readFileSync(new URL('../public/mfi.js', import.meta.url), 'utf8');
 const mfiE2e = readFileSync(new URL('../scripts/local-mfi-e2e.ts', import.meta.url), 'utf8');
 const mfiApprovalMigration = readFileSync(new URL('../migrations/073_mfi_journal_maker_checker.sql', import.meta.url), 'utf8');
@@ -33,6 +40,32 @@ test('MFI E2E requires matching disposable fixture and migration database URLs',
   assert.match(mfiE2e, /MIGRATION_DATABASE_URL must explicitly target the MFI E2E database/);
   assert.match(mfiE2e, /migrationDatabase === fixtureDatabase/);
   assert.match(mfiE2e, /afrolife_test_\[a-z0-9_-\]/);
+});
+
+test('tenant-scoped MFI staff provisioning only looks up the explicitly requested phone', () => {
+  assert.match(mfiStaffLookupMigration, /ALTER POLICY users_platform_tenant_scope ON users[\s\S]*app_role\(\)='super_admin'[\s\S]*app_platform_tenant_id\(\) IS NOT NULL[\s\S]*app_user_phone_lookup\(phone\)/);
+  assert.match(mfiRouter, /withUser\(req\.user!, async \(client\) => \{[\s\S]*WHERE phone=\$1 AND active AND role IN \('global_admin','super_admin','compliance','finance','finance_manager'\)/);
+  assert.match(mfiRouter, /\}, \{ userLookupPhones: \[body\.phone\] \}\)/);
+  assert.match(core, /options\.userLookupPhones[\s\S]*set_config\('app\.user_lookup_phones'/);
+});
+
+test('scoped MFI outbox inserts require the current institution', () => {
+  assert.match(scopedMfiOutboxMigration, /CREATE POLICY accounting_event_outbox_scoped_mfi_insert[\s\S]*FOR INSERT/);
+  assert.match(scopedMfiOutboxMigration, /app_is_platform_tenant_scoped\(\)/);
+  assert.match(scopedMfiOutboxMigration, /source_entity_id = nullif\(current_setting\('app\.mfi_institution_id', true\), ''\)/);
+  assert.match(consolidatedMfiOutboxMigration, /DROP POLICY IF EXISTS accounting_event_outbox_scoped_mfi_insert/);
+  assert.match(consolidatedMfiOutboxMigration, /ALTER POLICY accounting_event_outbox_staff[\s\S]*WITH CHECK[\s\S]*app_is_staff\(\)[\s\S]*OR[\s\S]*app_is_platform_tenant_scoped\(\)[\s\S]*source_entity_id = nullif\(current_setting\('app\.mfi_institution_id', true\), ''\)/);
+  assert.match(scopedMfiOutboxEnqueueMigration, /SECURITY DEFINER[\s\S]*SET row_security=off[\s\S]*app_is_platform_tenant_scoped\(\)[\s\S]*app\.mfi_institution_id[\s\S]*checker_id[\s\S]*maker_id[\s\S]*source_event_id[\s\S]*source_entity_id[\s\S]*source_reference/);
+  assert.match(scopedMfiOutboxEnqueueMigration, /nullif\(event_payload->>'maker_id', ''\) IS NULL[\s\S]*nullif\(event_payload->>'checker_id', ''\) IS NULL[\s\S]*maker_id[\s\S]*checker_id/);
+  assert.match(scopedMfiOutboxEnqueueMigration, /REVOKE ALL ON FUNCTION enqueue_scoped_mfi_accounting_event[\s\S]*GRANT EXECUTE ON FUNCTION enqueue_scoped_mfi_accounting_event/);
+  assert.match(staffMfiOutboxEnqueueMigration, /app_is_platform_tenant_scoped\(\)[\s\S]*app_is_staff\(\) AND mfi_has_access\(event_source_entity_id::uuid\)[\s\S]*app\.mfi_institution_id[\s\S]*maker_id[\s\S]*checker_id/);
+  assert.match(accountingOutbox, /enqueue_scoped_mfi_accounting_event/);
+  assert.match(mfiRouter, /enqueueAccountingEvent\(client,[\s\S]*?\}, \{ mfiInstitutionId: input\.institutionId \}\)/);
+  assert.match(mfiRouter, /enqueueAccountingEvent\(client,[\s\S]*?\{ mfiInstitutionId: institutionId \}\)/);
+});
+
+test('NPL event history remains visible when proposer details are hidden by user RLS', () => {
+  assert.match(mfiRouter, /FROM mfi_npl_events e[\s\S]*LEFT JOIN users u ON u\.id=e\.proposed_by/);
 });
 
 test('synthetic MFI financial events balance and MFI savings/repayments require an independent checker', () => {

@@ -386,6 +386,8 @@ try {
     await staffingGrants.query(`GRANT SELECT ON config_rules,leads,territories,job_requests,matches,documents,workers TO ${staffingRole}`);
     await staffingGrants.query(`GRANT EXECUTE ON FUNCTION app_worker_can_view_engagement_client(uuid) TO ${staffingRole}`);
     await staffingGrants.query(`GRANT EXECUTE ON FUNCTION app_worker_owns_phone(text) TO ${staffingRole}`);
+    await staffingGrants.query(`GRANT EXECUTE ON FUNCTION app_platform_tenant_id(),app_is_platform_tenant_scoped() TO ${staffingRole}`);
+    await staffingGrants.query(`GRANT EXECUTE ON FUNCTION app_user_creation_id(),app_user_phone_lookup(text),app_is_pending_global_admin_promotion(uuid) TO ${staffingRole}`);
     await staffingGrants.query(`GRANT INSERT (lead_id,sector,skills_required,languages_required,min_experience,rate_offered,territory_id,source_agent_id,idempotency_user_id,idempotency_key,payload_hash) ON job_requests TO ${staffingRole}`);
     await staffingGrants.query(`GRANT UPDATE (status) ON job_requests,matches TO ${staffingRole}`);
     await staffingGrants.query(`GRANT INSERT (request_id,worker_id,score,score_breakdown,created_by) ON matches TO ${staffingRole}`);
@@ -435,6 +437,7 @@ try {
     { ...suiteEnv, API_URL: `http://127.0.0.1:${port}` },
     'SACCO/MFI role journey E2E',
   );
+  if (mfiExitCode !== 0) console.error(`Core API logs before MFI E2E failure:\n${apiLogs}`);
   assert.equal(mfiExitCode, 0, `SACCO/MFI role journey E2E failed with exit code ${mfiExitCode}`);
   suiteExitCode = await runNodeAsync(
     ['--import', 'tsx', '--test', 'test/api.test.ts', 'test/supply.test.ts'],

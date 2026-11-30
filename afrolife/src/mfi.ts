@@ -19,6 +19,7 @@ import { MFI_SANDBOX_SIMULATIONS, runMfiSandboxSimulation } from './mfi-sandbox.
 export type MfiWithUser = <T>(
   user: AuthUser,
   callback: (client: PoolClient) => Promise<T>,
+  options?: { userLookupPhones?: readonly string[] },
 ) => Promise<T>;
 
 const h = (fn: (req: Request, res: Response) => Promise<unknown>): RequestHandler =>
@@ -33,6 +34,7 @@ function createInstitutionRunner(withUser: MfiWithUser) {
     institutionId: string,
     allowedRoles: readonly InstitutionRole[],
     fn: (client: PoolClient, role: InstitutionRole) => Promise<T>,
+    options?: { userLookupPhones?: readonly string[] },
   ): Promise<T> {
     return withUser(user, async (client) => {
       await client.query("SELECT set_config('app.mfi_institution_id', $1, true)", [institutionId]);
@@ -59,7 +61,7 @@ function createInstitutionRunner(withUser: MfiWithUser) {
         });
       }
       return fn(client, platformAdmin ? 'institution_admin' : membership.role);
-    });
+    }, options);
   };
 }
 
@@ -279,7 +281,7 @@ async function postJournal(
       lines:input.lines.map(line=>({source_account_code:line.code,debit:line.debit,credit:line.credit})),
       maker_id:input.accountingApproval.makerId,checker_id:input.accountingApproval.checkerId,
       checker_reason:input.accountingApproval.reason,
-    });
+    }, { mfiInstitutionId: input.institutionId });
   }
   return { ...posted, replayed: false };
 }
@@ -364,7 +366,8 @@ async function approvePendingFinancialJournal(
   await enqueueAccountingEvent(client,{source_entity_id:institutionId,entry_date:posted.posted_date,
     source_reference:`mfi:${journal.transaction_type}:${journalId}`,description:`MFI ${String(journal.transaction_type).replaceAll('_',' ')} ${journalId}`,
     lines:lines.map((l)=>({source_account_code:String(l.account_code),debit:String(l.debit),credit:String(l.credit)})),
-    maker_id:String(journal.created_by),checker_id:checkerId,checker_reason:reason});
+    maker_id:String(journal.created_by),checker_id:checkerId,checker_reason:reason},
+    { mfiInstitutionId: institutionId });
   return posted;
 }
 
@@ -749,7 +752,7 @@ mfiRouter.post('/institutions/:institutionId/staff', h(async (req, res) => {
       legal_name: staff.legal_name, phone: staff.phone, role: body.role,
     });
     return row;
-  });
+  }, { userLookupPhones: [body.phone] });
   res.status(201).json(membership);
 }));
 
@@ -1928,7 +1931,7 @@ mfiRouter.get('/institutions/:institutionId/npl-events', h(async (req, res) => {
          l.created_by,l.checked_by,l.disbursed_by,u.legal_name AS proposer_name
        FROM mfi_npl_events e JOIN mfi_loans l ON l.institution_id=e.institution_id AND l.id=e.loan_id
        JOIN mfi_members m ON m.institution_id=l.institution_id AND m.id=l.member_id
-       JOIN users u ON u.id=e.proposed_by
+       LEFT JOIN users u ON u.id=e.proposed_by
        WHERE e.institution_id=$1 ORDER BY e.created_at DESC LIMIT 200`, [req.params.institutionId],
     )).rows,
   );

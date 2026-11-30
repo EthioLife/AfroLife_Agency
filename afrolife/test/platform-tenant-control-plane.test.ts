@@ -147,6 +147,60 @@ test('Super Admin configuration stays scoped to assigned tenant modules', async 
   assert.match(server, /req\.user!\.role === 'super_admin' && req\.query\.platform_tenant_id === undefined/);
 });
 
+test('platform tenant context scopes domain records through restrictive RLS policies', async () => {
+  const migration = await readFile(
+    new URL('../migrations/152_platform_tenant_domain_scope.sql', import.meta.url),
+    'utf8',
+  );
+  assert.match(migration, /CREATE OR REPLACE FUNCTION app_is_platform_tenant_scoped/);
+  assert.match(migration, /CREATE OR REPLACE FUNCTION app_can_access_agent/);
+  assert.match(migration, /platform_tenant_users member[\s\S]*?member\.tenant_id=app_platform_tenant_id\(\)/);
+  assert.match(migration, /CREATE POLICY agents_platform_tenant_scope ON agents AS RESTRICTIVE/);
+  assert.match(migration, /CREATE POLICY marketplace_service_requests_platform_tenant_scope[\s\S]*?AS RESTRICTIVE/);
+  assert.match(migration, /app_can_access_platform_property_tenant\(tenant_system_id\)/);
+  assert.match(migration, /CREATE POLICY users_platform_tenant_scope ON users AS RESTRICTIVE/);
+});
+
+test('users RLS is active and preserves scoped authentication and onboarding paths', async () => {
+  const migration = await readFile(
+    new URL('../migrations/153_users_row_level_security.sql', import.meta.url),
+    'utf8',
+  );
+  const admin = await readFile(new URL('../src/admin.ts', import.meta.url), 'utf8');
+  const core = await readFile(new URL('../src/core.ts', import.meta.url), 'utf8');
+  assert.match(migration, /ALTER TABLE users ENABLE ROW LEVEL SECURITY/);
+  assert.match(migration, /CREATE POLICY users_platform_tenant_scope ON users AS RESTRICTIVE[\s\S]*app_user_creation_id\(\)/);
+  assert.match(migration, /CREATE POLICY users_application_insert ON users FOR INSERT[\s\S]*public_signup/);
+  assert.match(migration, /CREATE POLICY users_application_read ON users FOR SELECT[\s\S]*app_user_phone_lookup\(phone\)/);
+  assert.match(migration, /app\.service',true\)='maintenance_sla'/);
+  assert.match(migration, /property_operating_tenant_members member[\s\S]*member\.tenant_system_id=app_property_tenant_system_id\(\)[\s\S]*app_property_tenant_role_matches\(member\.tenant_role,users\.role\)/);
+  assert.match(migration, /app_role\(\) IN \('global_admin','super_admin','corporate_business_manager','master_agent'\)[\s\S]*worker_support_requests request[\s\S]*request\.user_id=users\.id/);
+  assert.match(migration, /CREATE OR REPLACE FUNCTION app_is_pending_global_admin_promotion[\s\S]*app_role\(\)='super_admin' AND EXISTS/);
+  assert.match(migration, /role='global_admin'[\s\S]*app_is_pending_global_admin_promotion\(id\)/);
+  assert.match(core, /withUserPhoneLookup[\s\S]*set_config\('app\.user_lookup_phones'/);
+  assert.match(core, /withUser\(\{ id, role: 'customer' \}/);
+  assert.match(admin, /requireSuperAdminTenantContext/);
+  assert.match(admin, /member\.tenant_id=\$3 AND member\.user_id=u\.id/);
+  assert.match(admin, /\(\$1::text='super_admin' AND u\.role='super_admin'\)/);
+  assert.match(admin, /set_config\('app\.user_creation_id'/);
+  const runtimePrivileges = await readFile(
+    new URL('../scripts/agency-domain-runtime-privileges.ps1', import.meta.url),
+    'utf8',
+  );
+  assert.match(runtimePrivileges, /app_is_pending_global_admin_promotion\(uuid\)/);
+});
+
+test('tenant user migration safely replaces the existing tenant event policy', async () => {
+  const migration = await readFile(
+    new URL('../migrations/151_platform_tenant_user_entity_scope.sql', import.meta.url),
+    'utf8',
+  );
+  assert.match(
+    migration,
+    /DROP POLICY IF EXISTS platform_tenant_events_assigned_insert ON platform_tenant_events;\s*CREATE POLICY platform_tenant_events_assigned_insert ON platform_tenant_events/,
+  );
+});
+
 test('global catalog explicitly excludes regulated financial-product definitions', async () => {
   const migration = await readFile(
     new URL('../migrations/070_platform_tenant_control_plane.sql', import.meta.url),

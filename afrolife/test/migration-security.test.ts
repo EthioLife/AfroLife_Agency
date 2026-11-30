@@ -22,6 +22,13 @@ const agentScopedStaffing = readFileSync(new URL('../migrations/054_agent_scoped
 const agentFinancialFacilitation = readFileSync(new URL('../migrations/055_agent_financial_facilitation.sql', import.meta.url), 'utf8');
 const rentRlsRecursionFix = readFileSync(new URL('../migrations/058_rent_rls_recursion_fix.sql', import.meta.url), 'utf8');
 const userAccessHistory = readFileSync(new URL('../migrations/059_user_access_history.sql', import.meta.url), 'utf8');
+const globalAdminUserProvisioning = readFileSync(new URL('../migrations/160_global_admin_user_provisioning.sql', import.meta.url), 'utf8');
+const marketplaceTenantAdminAccess = readFileSync(new URL('../migrations/161_marketplace_tenant_admin_access.sql', import.meta.url), 'utf8');
+const marketplaceTenantScope = readFileSync(new URL('../migrations/163_marketplace_listing_tenant_scope.sql', import.meta.url), 'utf8');
+const marketplaceSellerDisplayName = readFileSync(new URL('../migrations/164_marketplace_listing_seller_display.sql', import.meta.url), 'utf8');
+const scopedAgencyFinanceAndInsuranceAccess = readFileSync(new URL('../migrations/165_scoped_agency_finance_and_insurance_access.sql', import.meta.url), 'utf8');
+const platformTenantDomainScope = readFileSync(new URL('../migrations/152_platform_tenant_domain_scope.sql', import.meta.url), 'utf8');
+const globalAdminUserManagementAndSupportAgentLookup = readFileSync(new URL('../migrations/162_global_admin_user_management_and_support_agent_lookup.sql', import.meta.url), 'utf8');
 const leaseLifecycle = readFileSync(new URL('../migrations/060_lease_lifecycle.sql', import.meta.url), 'utf8');
 const leaseNoticeRecords = readFileSync(new URL('../migrations/061_lease_notice_records.sql', import.meta.url), 'utf8');
 const financeAndIdentityControls = readFileSync(new URL('../migrations/064_finance_and_identity_controls.sql', import.meta.url), 'utf8');
@@ -228,6 +235,124 @@ test('new core migrations use unique prefixes without renaming legacy migrations
   const newMigrationNames = migrationNames.filter((name) => Number(name.slice(0, 3)) > 137);
   const newPrefixes = newMigrationNames.map((name) => name.slice(0, 3));
   assert.equal(new Set(newPrefixes).size, newPrefixes.length, 'new migrations must use unique prefixes greater than the legacy sequence');
+});
+
+test('Global Admin user provisioning uses the raw authenticated role without opening Super Admin scope', () => {
+  assert.match(globalAdminUserProvisioning, /DROP POLICY IF EXISTS users_unscoped_super_admin_agent_insert ON users/);
+  assert.match(
+    globalAdminUserProvisioning,
+    /id=app_user_creation_id\(\)[\s\S]*current_setting\('app\.role',true\)='global_admin'[\s\S]*app_platform_tenant_id\(\) IS NULL[\s\S]*created_by=app_user_id\(\)[\s\S]*active=false/,
+  );
+  assert.match(globalAdminUserProvisioning, /'super_admin'[\s\S]*'property_vendor'/);
+});
+
+test('marketplace policies grant tenant-scoped admins access only to their tenant members', () => {
+  assert.match(
+    marketplaceTenantAdminAccess,
+    /CREATE POLICY marketplace_listings_read[\s\S]*?app_platform_tenant_has_user\(seller_user_id\)/,
+  );
+  assert.match(
+    marketplaceTenantAdminAccess,
+    /CREATE POLICY marketplace_listings_write[\s\S]*?app_platform_tenant_has_user\(seller_user_id\)/,
+  );
+  assert.match(
+    marketplaceTenantAdminAccess,
+    /CREATE POLICY marketplace_media_write[\s\S]*?app_platform_tenant_has_user\(l\.seller_user_id\)/,
+  );
+  assert.match(marketplaceTenantScope, /DROP POLICY IF EXISTS platform_tenant_scope ON marketplace_listings/);
+  assert.match(
+    marketplaceTenantScope,
+    /CREATE POLICY marketplace_listings_platform_tenant_scope[\s\S]*?app_platform_tenant_has_user\(seller_user_id\)[\s\S]*?source_agent_id IS NULL OR app_can_access_agent\(source_agent_id\)/,
+  );
+});
+
+test('marketplace seller names bypass user RLS only for listings visible to the caller', () => {
+  assert.match(
+    marketplaceSellerDisplayName,
+    /CREATE OR REPLACE FUNCTION app_marketplace_listing_seller_name\(target_listing_id uuid\)[\s\S]*?SECURITY DEFINER[\s\S]*?SET row_security=off/,
+  );
+  assert.match(
+    marketplaceSellerDisplayName,
+    /app_role\(\)='customer' AND listing\.status='published'[\s\S]*?app_platform_tenant_has_user\(listing\.seller_user_id\)/,
+  );
+  assert.match(
+    marketplaceSellerDisplayName,
+    /NOT app_is_platform_tenant_scoped\(\)[\s\S]*?app_platform_tenant_has_user\(listing\.seller_user_id\)[\s\S]*?listing\.source_agent_id IS NULL OR app_can_access_agent\(listing\.source_agent_id\)/,
+  );
+  assert.match(
+    marketplaceSellerDisplayName,
+    /REVOKE ALL ON FUNCTION app_marketplace_listing_seller_name\(uuid\) FROM PUBLIC[\s\S]*?GRANT EXECUTE ON FUNCTION app_marketplace_listing_seller_name\(uuid\) TO "\{\{role\}\}"/,
+  );
+  assert.match(marketplaceRouter, /app_marketplace_listing_seller_name\(l\.id\) AS seller_name/);
+  assert.doesNotMatch(marketplaceRouter, /JOIN users u ON u\.id=l\.seller_user_id/);
+});
+
+test('platform tenant domain scope gives its RLS helper the table-owner context', () => {
+  assert.match(
+    platformTenantDomainScope,
+    /DO \$\$[\s\S]*?ALTER TABLE public\.%I NO FORCE ROW LEVEL SECURITY[\s\S]*?END[\s\S]*?\$\$;[\s\S]*?CREATE OR REPLACE FUNCTION app_can_access_agent/,
+  );
+});
+
+test('agency invoices and Insurance referrals remain inside the selected platform tenant', () => {
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /CREATE POLICY invoices_platform_tenant_scope ON invoices FOR ALL[\s\S]*?app_is_platform_tenant_scoped\(\)[\s\S]*?app_can_access_agent\(contract\.source_agent_id\)/,
+  );
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /DROP POLICY commissions_scope ON commission_events[\s\S]*?CREATE POLICY commissions_scope ON commission_events[\s\S]*?USING\s*\(app_can_access_agent\(agent_id\)\)[\s\S]*?WITH CHECK\s*\([\s\S]*?app_is_staff\(\)[\s\S]*?app_role\(\)='super_admin'[\s\S]*?app_is_platform_tenant_scoped\(\)[\s\S]*?app_can_access_agent\(agent_id\)/,
+  );
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /CREATE OR REPLACE FUNCTION enqueue_scoped_agency_commission_accounting_event\([\s\S]*?app_is_platform_tenant_scoped\(\)[\s\S]*?app_role\(\) <> 'super_admin'[\s\S]*?app_can_access_agent\(event_source_entity_id::uuid\)[\s\S]*?commission\.status='approved'[\s\S]*?INSERT INTO accounting_event_outbox/,
+  );
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /REVOKE ALL ON FUNCTION enqueue_scoped_agency_commission_accounting_event\(uuid,text,jsonb\) FROM PUBLIC[\s\S]*?GRANT EXECUTE ON FUNCTION enqueue_scoped_agency_commission_accounting_event\(uuid,text,jsonb\) TO "\{\{role\}\}"/,
+  );
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /CREATE OR REPLACE FUNCTION insurance_agent_referral_staff_access_for\(target_user uuid\)[\s\S]*?NOT app_is_platform_tenant_scoped\(\)[\s\S]*?app_platform_tenant_has_user\(target_user\)/,
+  );
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /DROP POLICY insurance_agent_referral_read[\s\S]*?CREATE POLICY insurance_agent_referral_read[\s\S]*?insurance_agent_referral_staff_access_for\(user_id\)/,
+  );
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /DROP POLICY insurance_agent_referral_update[\s\S]*?CREATE POLICY insurance_agent_referral_update[\s\S]*?insurance_agent_referral_staff_access_for\(user_id\)/,
+  );
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /CREATE OR REPLACE FUNCTION insurance_agent_referral_display\(target_referral_id uuid\)[\s\S]*?SECURITY DEFINER[\s\S]*?row_security=off[\s\S]*?insurance_agent_can_view_referral_events\(referral\.id\)/,
+  );
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /REVOKE ALL ON FUNCTION insurance_agent_referral_display\(uuid\) FROM PUBLIC[\s\S]*?GRANT EXECUTE ON FUNCTION insurance_agent_referral_display\(uuid\) TO "\{\{role\}\}"/,
+  );
+  assert.match(
+    scopedAgencyFinanceAndInsuranceAccess,
+    /REVOKE ALL ON FUNCTION insurance_agent_referral_staff_access_for\(uuid\) FROM PUBLIC[\s\S]*?GRANT EXECUTE ON FUNCTION insurance_agent_referral_staff_access_for\(uuid\) TO "\{\{role\}\}"/,
+  );
+});
+
+test('Global Admin user management and support intake use narrow RLS-safe access', () => {
+  assert.match(
+    globalAdminUserManagementAndSupportAgentLookup,
+    /CREATE POLICY users_global_admin_platform_read ON users FOR SELECT[\s\S]*?current_setting\('app\.role',true\)='global_admin'[\s\S]*?app_platform_tenant_id\(\) IS NULL/,
+  );
+  assert.match(
+    globalAdminUserManagementAndSupportAgentLookup,
+    /CREATE POLICY users_global_admin_platform_update ON users FOR UPDATE[\s\S]*?WITH CHECK[\s\S]*?current_setting\('app\.role',true\)='global_admin'[\s\S]*?app_platform_tenant_id\(\) IS NULL/,
+  );
+  assert.match(
+    globalAdminUserManagementAndSupportAgentLookup,
+    /FUNCTION app_is_active_agent\(target_user uuid\) RETURNS boolean[\s\S]*?SECURITY DEFINER[\s\S]*?role IN \('master_agent','field_agent'\)[\s\S]*?active=true/,
+  );
+  assert.match(globalAdminUserManagementAndSupportAgentLookup, /GRANT EXECUTE ON FUNCTION app_is_active_agent\(uuid\) TO "\{\{role\}\}"/);
+  assert.match(globalAdminUserManagementAndSupportAgentLookup, /NOT app_is_active_agent\(NEW\.subject_user_id\)/);
+  assert.match(operations, /SELECT app_is_active_agent\(\$1\) AS active/);
 });
 
 test('Agency operations routes remain behind central authentication after extraction', () => {

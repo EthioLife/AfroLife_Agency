@@ -253,7 +253,7 @@ export function createAgencyOperationsRouter(): Router {
         maker_id: req.user!.id,
         checker_id: k.approved_by,
         checker_reason: `Commission payment approved by finance; payment reference ${b.reference}`,
-      });
+      }, { agencyCommission: true });
       const r = await c.query("UPDATE commission_events SET status='paid', paid_ref=$2 WHERE id=$1 RETURNING *", [k.id, amt > 0 ? b.reference : null]);
       await audit(c, req.user!.id, 'commission_paid', 'commission', k.id, null, { reference: amt > 0 ? b.reference : null, amount: amt, held_amount: k.held_amount ?? 0 });
       await notify(c, k.agent_id, 'commission_paid', { amount: amt });

@@ -9,7 +9,29 @@ import { normalizePhone } from './phone.js';
 const connectionString = process.env.MIGRATION_DATABASE_URL ?? process.env.DATABASE_URL;
 if (!connectionString) throw new Error('Set MIGRATION_DATABASE_URL or DATABASE_URL');
 const appConnectionString = process.env.DATABASE_URL;
-const appRole = appConnectionString ? decodeURIComponent(new URL(appConnectionString).username) : '';
+const parsePostgresUrl = (value: string, secretName: string) => {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`${secretName} must be a valid PostgreSQL connection URL`);
+  }
+  if (!['postgres:', 'postgresql:'].includes(parsed.protocol) || !parsed.hostname) {
+    throw new Error(`${secretName} must use postgres:// or postgresql:// with a hostname`);
+  }
+  return parsed;
+};
+const migrationUrl = parsePostgresUrl(
+  connectionString,
+  process.env.MIGRATION_DATABASE_URL ? 'MIGRATION_DATABASE_URL' : 'DATABASE_URL',
+);
+const appUrl = appConnectionString ? parsePostgresUrl(appConnectionString, 'DATABASE_URL') : undefined;
+const appRole = appUrl ? decodeURIComponent(appUrl.username) : '';
+const appDatabase = appUrl ? decodeURIComponent(appUrl.pathname.slice(1)) : '';
+const migrationDatabase = decodeURIComponent(migrationUrl.pathname.slice(1));
+if (appConnectionString && (!appDatabase || appDatabase !== migrationDatabase)) {
+  throw new Error('DATABASE_URL and MIGRATION_DATABASE_URL must target the same PostgreSQL database.');
+}
 if (appRole && !/^[a-zA-Z_][a-zA-Z0-9_$]*$/.test(appRole)) {
   throw new Error('DATABASE_URL must use a simple PostgreSQL role name before migrations can grant runtime access.');
 }
@@ -46,6 +68,12 @@ async function seedInitialAdminBeforePropertyTenantMigration() {
 }
 
 await client.connect();
+if (appDatabase) {
+  const database = await client.query<{ name: string }>('SELECT current_database() AS name');
+  if (database.rows[0]?.name !== appDatabase) {
+    throw new Error('DATABASE_URL and MIGRATION_DATABASE_URL must target the same PostgreSQL database.');
+  }
+}
 client.on('notice', (notice) => {
   const stage = notice.message?.match(/^MIGRATION_STAGE: (.+)$/)?.[1];
   if (stage) {

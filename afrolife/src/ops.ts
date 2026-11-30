@@ -217,10 +217,10 @@ ops.post('/support/cases', h(async (req, res) => {
   const row = await withUser(req.user!, async (client) => {
     if (body.subject_user_id) {
       const subject = (await client.query(
-        `SELECT id FROM users WHERE id=$1 AND role IN ('master_agent','field_agent') AND active=true`,
+        'SELECT app_is_active_agent($1) AS active',
         [body.subject_user_id],
       )).rows[0];
-      if (!subject) throw new HttpError(422, 'Choose an active Agent as the complaint subject');
+      if (!subject?.active) throw new HttpError(422, 'Choose an active Agent as the complaint subject');
     }
     const priority = ['safety','fraud','privacy','legal'].includes(body.category) ? 'urgent' : 'normal';
     const created = (await client.query(
@@ -375,7 +375,7 @@ ops.get('/support/cases/:id/events', h(async (req, res) => {
     if (!visible) throw new HttpError(404,'Support case not found or sensitive access is not approved');
     return (await client.query(
       `SELECT e.id,e.event_type,e.prior_status,e.new_status,e.reason,e.created_at,u.legal_name AS actor_name
-       FROM support_case_events e JOIN users u ON u.id=e.actor_id
+       FROM support_case_events e LEFT JOIN users u ON u.id=e.actor_id
        WHERE e.case_id=$1 ORDER BY e.created_at,e.id LIMIT 500`,
       [id],
     )).rows;

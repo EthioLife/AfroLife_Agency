@@ -6,9 +6,14 @@ type DatabaseMetadata = {
   column_key?: string;
   missing: boolean;
   rls_enabled: boolean;
+  has_rls_policy?: boolean;
+  has_required_users_policies?: boolean;
+  user_rls_helpers_available?: boolean;
   can_read_auth_secrets?: boolean;
   can_create_schema?: boolean;
   can_access_financial_data?: boolean;
+  scoped_admin_available?: boolean;
+  member_scope_available?: boolean;
 };
 
 type Queryable = {
@@ -22,7 +27,7 @@ export const agencyDomainSchemaRequirements: Record<AgencyDomain, {
 }> = {
   'workforce-management': {
     required: ['agents', 'audit_logs', 'documents', 'notifications', 'territories', 'users', 'workers'],
-    rowLevelSecurity: ['agents', 'documents', 'workers'],
+    rowLevelSecurity: ['agents', 'documents', 'users', 'workers'],
     requiredColumns: [
       'users.id', 'users.active', 'users.role', 'users.legal_name', 'users.phone',
       'agents.id', 'agents.parent_id', 'agents.territory_id',
@@ -40,7 +45,7 @@ export const agencyDomainSchemaRequirements: Record<AgencyDomain, {
       'agents', 'audit_logs', 'config_rules', 'documents', 'job_requests', 'leads',
       'matches', 'notifications', 'territories', 'users', 'workers',
     ],
-    rowLevelSecurity: ['agents', 'documents', 'job_requests', 'leads', 'matches', 'workers'],
+    rowLevelSecurity: ['agents', 'documents', 'job_requests', 'leads', 'matches', 'users', 'workers'],
     requiredColumns: [
       'users.id', 'users.active', 'users.role', 'users.legal_name', 'users.phone',
       'agents.id', 'agents.parent_id', 'agents.territory_id',
@@ -79,7 +84,7 @@ export const agencyDomainSchemaRequirements: Record<AgencyDomain, {
       'property_tenant_export_requests', 'property_tenant_export_events',
     ],
     rowLevelSecurity: [
-      'agents', 'marketplace_configuration', 'maintenance_requests', 'properties', 'property_photos',
+      'agents', 'marketplace_configuration', 'maintenance_requests', 'properties', 'property_photos', 'users',
       'property_units', 'rent_charges', 'leases', 'property_tenant_access_invitations',
       'property_tenant_account_links', 'property_authority_evidence', 'property_authority_review_events',
       'maintenance_sla_escalations',
@@ -166,7 +171,7 @@ export const agencyDomainSchemaRequirements: Record<AgencyDomain, {
       'marketplace_media', 'marketplace_service_requests', 'notifications', 'territories', 'users', 'user_signups',
     ],
     rowLevelSecurity: [
-      'agents', 'marketplace_configuration', 'marketplace_listings', 'marketplace_media',
+      'agents', 'marketplace_configuration', 'marketplace_listings', 'marketplace_media', 'users',
       'marketplace_service_requests',
     ],
     requiredColumns: [
@@ -207,27 +212,123 @@ export const agencyDomainSchemaRequirements: Record<AgencyDomain, {
   },
 };
 
+const platformTenantScopeTables = [
+  'platform_business_tenant_members',
+  'platform_business_tenants',
+  'platform_tenant_users',
+  'platform_tenants',
+  'property_operating_tenant_members',
+  'property_operating_tenants',
+];
+const platformTenantScopeColumns = [
+  'platform_business_tenant_members.tenant_id',
+  'platform_business_tenant_members.user_id',
+  'platform_business_tenant_members.status',
+  'platform_business_tenants.owner_user_id',
+  'platform_business_tenants.platform_tenant_id',
+  'platform_tenant_users.tenant_id',
+  'platform_tenant_users.user_id',
+  'platform_tenant_users.status',
+  'platform_tenants.id',
+  'property_operating_tenant_members.tenant_system_id',
+  'property_operating_tenant_members.user_id',
+  'property_operating_tenant_members.status',
+  'property_operating_tenants.id',
+  'property_operating_tenants.status',
+];
+
 export async function assertAgencyDomainDatabaseReady(domain: AgencyDomain | LegacyAgencyDomain, database: Queryable): Promise<void> {
   const canonicalDomain = domain === 'worker-management' ? 'workforce-management' : domain;
   const requirements = agencyDomainSchemaRequirements[canonicalDomain];
+  const requiredTables = [...new Set([...requirements.required, ...platformTenantScopeTables])];
+  const requiredColumns = [...new Set([...requirements.requiredColumns, ...platformTenantScopeColumns])];
+  const requiredRlsTables = [...new Set([
+    ...requirements.rowLevelSecurity,
+    ...platformTenantScopeTables,
+  ])];
   const result = await database.query(
     `SELECT requested.table_name,
             to_regclass(format('%I.%I', 'public', requested.table_name)) IS NULL AS missing,
-            coalesce(relation.relrowsecurity, false) AS rls_enabled
+            coalesce(relation.relrowsecurity, false) AS rls_enabled,
+            EXISTS (
+              SELECT 1 FROM pg_policy policy
+              WHERE policy.polrelid=relation.oid
+            ) AS has_rls_policy,
+            CASE WHEN requested.table_name='users' THEN (
+              EXISTS (
+                SELECT 1 FROM pg_policy policy
+                WHERE policy.polrelid=relation.oid
+                  AND policy.polname='users_platform_tenant_scope'
+                  AND policy.polcmd='*'
+                  AND NOT policy.polpermissive
+              )
+              AND EXISTS (
+                SELECT 1 FROM pg_policy policy
+                WHERE policy.polrelid=relation.oid
+                  AND policy.polname='users_application_read'
+                  AND policy.polcmd='r'
+                  AND policy.polpermissive
+              )
+              AND EXISTS (
+                SELECT 1 FROM pg_policy policy
+                WHERE policy.polrelid=relation.oid
+                  AND policy.polname='users_application_insert'
+                  AND policy.polcmd='a'
+                  AND policy.polpermissive
+              )
+              AND EXISTS (
+                SELECT 1 FROM pg_policy policy
+                WHERE policy.polrelid=relation.oid
+                  AND policy.polname='users_application_update'
+                  AND policy.polcmd='w'
+                  AND policy.polpermissive
+              )
+            ) ELSE true END AS has_required_users_policies
      FROM unnest($1::text[]) AS requested(table_name)
      LEFT JOIN pg_class relation
        ON relation.oid = to_regclass(format('%I.%I', 'public', requested.table_name))`,
-    [requirements.required],
+    [requiredTables],
   );
   const rowByTable = new Map(result.rows.map((row) => [row.table_name, row]));
-  const missing = requirements.required.filter((table) => rowByTable.get(table)?.missing !== false);
-  const unprotected = requirements.rowLevelSecurity.filter((table) => rowByTable.get(table)?.rls_enabled !== true);
-  if (missing.length || unprotected.length) {
+  const missing = requiredTables.filter((table) => rowByTable.get(table)?.missing !== false);
+  const unprotected = requiredRlsTables.filter((table) => rowByTable.get(table)?.rls_enabled !== true);
+  const missingPolicies = requiredRlsTables.filter((table) => rowByTable.get(table)?.has_rls_policy !== true);
+  const invalidUsersPolicies = rowByTable.get('users')?.has_required_users_policies !== true;
+  if (missing.length || unprotected.length || missingPolicies.length || invalidUsersPolicies) {
     const problems = [
       ...(missing.length ? [`missing tables: ${missing.join(', ')}`] : []),
       ...(unprotected.length ? [`RLS is disabled: ${unprotected.join(', ')}`] : []),
+      ...(missingPolicies.length ? [`RLS policies are missing: ${missingPolicies.join(', ')}`] : []),
+      ...(invalidUsersPolicies ? ['users RLS policies are missing or have incorrect commands or permissive modes'] : []),
     ];
     throw new Error(`${canonicalDomain} database schema is not ready (${problems.join('; ')})`);
+  }
+
+  const tenantScope = await database.query(
+    `SELECT to_regprocedure('public.app_is_platform_tenant_scoped()') IS NOT NULL AS scoped_admin_available,
+            to_regprocedure('public.app_platform_tenant_has_user(uuid)') IS NOT NULL AS member_scope_available,
+            (
+              to_regprocedure('public.app_user_creation_id()') IS NOT NULL
+              AND to_regprocedure('public.app_user_phone_lookup(text)') IS NOT NULL
+              AND to_regprocedure('public.app_is_pending_global_admin_promotion(uuid)') IS NOT NULL
+              AND coalesce(has_function_privilege(
+                current_user,to_regprocedure('public.app_user_creation_id()'),'EXECUTE'
+              ),false)
+              AND coalesce(has_function_privilege(
+                current_user,to_regprocedure('public.app_user_phone_lookup(text)'),'EXECUTE'
+              ),false)
+              AND coalesce(has_function_privilege(
+                current_user,to_regprocedure('public.app_is_pending_global_admin_promotion(uuid)'),'EXECUTE'
+              ),false)
+            ) AS user_rls_helpers_available`,
+    [],
+  );
+  const tenantScopeMetadata = tenantScope.rows[0];
+  if (!tenantScopeMetadata?.scoped_admin_available || !tenantScopeMetadata?.member_scope_available) {
+    throw new Error(`${canonicalDomain} database schema is not ready (platform tenant data isolation is unavailable)`);
+  }
+  if (!tenantScopeMetadata.user_rls_helpers_available) {
+    throw new Error(`${canonicalDomain} database schema is not ready (users RLS helper functions or runtime grants are unavailable)`);
   }
 
   const columns = await database.query(
@@ -239,9 +340,9 @@ export async function assertAgencyDomainDatabaseReady(domain: AgencyDomain | Leg
                 AND actual.attnum>0 AND NOT actual.attisdropped
             ) AS missing
      FROM unnest($1::text[]) AS requested(column_key)`,
-    [requirements.requiredColumns],
+    [requiredColumns],
   );
-  const missingColumns = requirements.requiredColumns.filter((column) =>
+  const missingColumns = requiredColumns.filter((column) =>
     columns.rows.find((row) => row.column_key === column)?.missing !== false);
   if (missingColumns.length) {
     throw new Error(`${canonicalDomain} database schema is not ready (missing columns: ${missingColumns.join(', ')})`);

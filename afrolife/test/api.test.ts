@@ -81,16 +81,37 @@ async function mkUser(role: string, n: number): Promise<U> {
   };
 }
 
-function authHeaders(u: Pick<U, 'token'> & Partial<Pick<U, 'propertyTenantId'>>) {
+type RequestAuth = Pick<U, 'token'> & Partial<Pick<U, 'role' | 'propertyTenantId'>>;
+
+const platformTenantContextPrefixes = [
+  '/users', '/workers', '/documents', '/workforce', '/worker-support', '/requests', '/matches',
+  '/staffing-engagements', '/staffing-work-periods', '/staffing-settlements', '/properties',
+  '/property/arc-requests', '/property/associations', '/property/association-report',
+  '/property/association-assessments', '/property/association-receipts', '/property/association-violations',
+  '/property-vendors', '/property-vendor-bills', '/property-vendor-payments', '/marketplace',
+  '/accounting', '/edir', '/insurance', '/mfi', '/learning', '/privacy', '/rent', '/global-bi',
+  '/tenants', '/leases', '/lease-signature-documents', '/releases', '/rent-transactions',
+  '/charges', '/finance/property-', '/maintenance', '/resident', '/owner', '/leads',
+  '/contracts', '/contract-documents', '/commissions', '/agents', '/invoices',
+];
+
+function authHeaders(u: RequestAuth, path = '') {
+  const needsPlatformTenantContext = platformTenantContextPrefixes.some(
+    (prefix) => prefix.endsWith('-')
+      ? path.startsWith(prefix)
+      : path === prefix || path.startsWith(`${prefix}/`),
+  );
   return {
     authorization: 'Bearer ' + u.token,
-    ...(platformTenantId ? { 'x-afrolife-platform-tenant-id': platformTenantId } : {}),
+    ...(u.role === 'super_admin' && platformTenantId && needsPlatformTenantContext
+      ? { 'x-afrolife-platform-tenant-id': platformTenantId }
+      : {}),
     ...(u.propertyTenantId ? { 'x-afrolife-property-tenant-id': u.propertyTenantId } : {}),
   };
 }
 
 async function call(
-  u: Pick<U, 'token'> & Partial<Pick<U, 'propertyTenantId'>>,
+  u: RequestAuth,
   method: string,
   path: string,
   body?: unknown,
@@ -99,7 +120,7 @@ async function call(
   const r = await fetch(API + path, {
     method,
     headers: {
-      ...authHeaders(u),
+      ...authHeaders(u, path),
       'content-type': 'application/json',
       ...extraHeaders,
     },
@@ -109,7 +130,7 @@ async function call(
 }
 
 async function callFile(
-  u: Pick<U, 'token'> & Partial<Pick<U, 'propertyTenantId'>>,
+  u: RequestAuth,
   path: string,
   file: Buffer,
   contentType = 'image/png',
@@ -117,7 +138,7 @@ async function callFile(
   const r = await fetch(API + path, {
     method: 'POST',
     headers: {
-      ...authHeaders(u),
+      ...authHeaders(u, path),
       'content-type': contentType,
     },
     body: new Uint8Array(file),
@@ -143,6 +164,13 @@ const fa = await mkUser('field_agent', 6);
 const fb = await mkUser('field_agent', 7);
 await db.query("INSERT INTO agents (id, agent_type, parent_id, territory_id) VALUES ($1,'master',NULL,$2)", [master.id, tid]);
 for (const f of [fa, fb]) await db.query("INSERT INTO agents (id, agent_type, parent_id, territory_id) VALUES ($1,'field',$2,$3)", [f.id, master.id, tid]);
+if (platformTenantId) {
+  await db.query(
+    `INSERT INTO platform_tenant_users(tenant_id,user_id,assigned_by,status)
+     VALUES($1,$2,$5,'active'),($1,$3,$5,'active'),($1,$4,$5,'active')`,
+    [platformTenantId, master.id, fa.id, fb.id, admin.id],
+  );
+}
 
 test('Global Admin provisions Super and Master Agents while Super and Master Agents provision their agent tiers', async () => {
   const onboardedSuper = await call(globalAdmin, 'POST', '/users', {
@@ -168,6 +196,13 @@ test('Global Admin provisions Super and Master Agents while Super and Master Age
   const superOwnedMaster = await mkUser('master_agent', 95);
   await db.query('UPDATE users SET created_by=$1,territory_id=$2 WHERE id=$3', [admin.id, tid, superOwnedMaster.id]);
   await db.query("INSERT INTO agents (id,agent_type,parent_id,territory_id) VALUES ($1,'master',NULL,$2)", [superOwnedMaster.id, tid]);
+  assert.ok(platformTenantId, 'The Super Admin provisioning test requires its assigned platform tenant.');
+  const platformTenantHeaders = { 'x-afrolife-platform-tenant-id': platformTenantId };
+  await db.query(
+    `INSERT INTO platform_tenant_users(tenant_id,user_id,assigned_by,status)
+     VALUES($1,$2,$3,'active')`,
+    [platformTenantId, superOwnedMaster.id, admin.id],
+  );
   const superOnboardedField = await call(admin, 'POST', '/users', {
     legal_name: `Super Admin Field Agent ${run}`,
     phone: uniquePhone(),
@@ -175,17 +210,24 @@ test('Global Admin provisions Super and Master Agents while Super and Master Age
     territory_id: tid,
     parent_agent_id: superOwnedMaster.id,
     requested_plan: 'free',
-  });
+    platform_tenant_id: platformTenantId,
+  }, platformTenantHeaders);
   assert.equal(superOnboardedField.status, 201, JSON.stringify(superOnboardedField.body));
   assert.equal(superOnboardedField.body.user.role, 'field_agent');
   assert.equal(superOnboardedField.body.user.active, false);
   assert.equal(typeof superOnboardedField.body.signup_upload_token, 'string');
-  const scopedOnboarding = await call(admin, 'GET', '/users');
+  const scopedOnboarding = await call(admin, 'GET', '/users', undefined, platformTenantHeaders);
   assert.equal(scopedOnboarding.status, 200);
   const scopedFieldAgent = scopedOnboarding.body.find((user: any) => user.id === superOnboardedField.body.user.id);
   assert.ok(scopedFieldAgent, 'Super Admin should see the agent account they created');
   assert.equal(scopedFieldAgent.kyc_document_count, 0);
-  assert.equal((await call(admin, 'GET', `/users/${superOnboardedField.body.user.id}/documents`)).status, 403);
+  assert.equal((await call(
+    admin,
+    'GET',
+    `/users/${superOnboardedField.body.user.id}/documents`,
+    undefined,
+    platformTenantHeaders,
+  )).status, 403);
 
   const masterOnboardedField = await call(master, 'POST', '/users', {
     legal_name: `Master Agent Sub-agent ${run}`,
@@ -372,7 +414,9 @@ test('support complaints require independent sensitive access and structured res
   assert.equal(ownerCase.appeal_decision,'upheld');
   const timeline=await call(learningCustomer,'GET',`/support/cases/${created.body.id}/events`);
   assert.equal(timeline.status,200);
-  assert.ok(timeline.body.some((item:any)=>item.event_type==='resolved'));
+  const resolvedEvent=timeline.body.find((item:any)=>item.event_type==='resolved');
+  assert.ok(resolvedEvent);
+  assert.equal(resolvedEvent.actor_name,null);
   assert.ok(timeline.body.some((item:any)=>item.event_type==='appealed'));
   assert.ok(timeline.body.some((item:any)=>item.event_type==='appeal_reviewed'));
   await db.query(
@@ -386,6 +430,12 @@ test('support complaints require independent sensitive access and structured res
 });
 
 test('Insurance Agent referrals require opt-in and remain within the assigned Agent hierarchy', async () => {
+  assert.ok(platformTenantId, 'The Insurance referral test requires its assigned platform tenant.');
+  await db.query(
+    `INSERT INTO platform_tenant_users(tenant_id,user_id,assigned_by,status)
+     VALUES($1,$2,$3,'active')`,
+    [platformTenantId, learningCustomer.id, admin.id],
+  );
   const withoutAgentShare = await call(learningCustomer, 'POST', '/insurance/requests', {
     product_interest: 'life',
     message: 'Please send me general life insurance information.',
@@ -401,6 +451,15 @@ test('Insurance Agent referrals require opt-in and remain within the assigned Ag
   });
   assert.equal(optedIn.status, 201);
 
+  const outsideTenantCustomer = await mkUser('customer', 98);
+  const outsideTenantReferral = await call(outsideTenantCustomer, 'POST', '/insurance/requests', {
+    product_interest: 'life',
+    message: 'Please send me general life insurance information.',
+    consent: true,
+    agent_referral_consent: true,
+  });
+  assert.equal(outsideTenantReferral.status, 201);
+
   const customerRequests = await call(learningCustomer, 'GET', '/insurance/requests/me');
   assert.equal(customerRequests.status, 200);
   assert.equal(customerRequests.body.find((item: any) => item.id === withoutAgentShare.body.id).agent_referral_status, null);
@@ -411,6 +470,9 @@ test('Insurance Agent referrals require opt-in and remain within the assigned Ag
   assert.equal(staffQueue.body.some((item: any) => item.request_id === withoutAgentShare.body.id), false);
   const referral = staffQueue.body.find((item: any) => item.request_id === optedIn.body.id);
   assert.ok(referral);
+  assert.equal(referral.legal_name, `customer-12`);
+  assert.equal(referral.phone, learningCustomer.phone);
+  assert.equal(staffQueue.body.some((item: any) => item.request_id === outsideTenantReferral.body.id), false);
 
   const eligibleAgents = await call(admin, 'GET', '/insurance/requests/agent-referrals/agents');
   assert.equal(eligibleAgents.status, 200);
@@ -783,6 +845,12 @@ test('account role updates persist safely within Global Admin and Super Admin sc
 
   const ownedMember = await mkUser('customer', 97);
   await db.query('UPDATE users SET created_by=$1 WHERE id=$2', [admin.id, ownedMember.id]);
+  assert.ok(platformTenantId, 'The Super Admin role-update test requires its assigned platform tenant.');
+  await db.query(
+    `INSERT INTO platform_tenant_users(tenant_id,user_id,assigned_by,status)
+     VALUES($1,$2,$3,'active')`,
+    [platformTenantId, ownedMember.id, admin.id],
+  );
   assert.equal((await call(admin, 'PATCH', `/users/${ownedMember.id}/role`, { role: 'customer' })).status, 403);
 
   const ownedFieldAgent = await mkUser('field_agent', 94);
@@ -796,6 +864,11 @@ test('account role updates persist safely within Global Admin and Super Admin sc
        (user_id,account_type,requested_plan,payment_status,agent_type,territory_id,parent_agent_id)
      VALUES ($1,'agent','free','not_required','field',$2,$3)`,
     [ownedFieldAgent.id, tid, master.id],
+  );
+  await db.query(
+    `INSERT INTO platform_tenant_users(tenant_id,user_id,assigned_by,status)
+     VALUES($1,$2,$3,'active')`,
+    [platformTenantId, ownedFieldAgent.id, admin.id],
   );
   const promotedAgent = await call(admin, 'PATCH', `/users/${ownedFieldAgent.id}/role`, { role: 'master_agent' });
   assert.equal(promotedAgent.status, 200, JSON.stringify(promotedAgent.body));

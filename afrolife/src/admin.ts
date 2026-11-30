@@ -1,11 +1,12 @@
 ﻿import { Router, Request, Response, RequestHandler } from 'express';
 import express from 'express';
+import type { PoolClient } from 'pg';
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { generateRegistrationOptions, verifyRegistrationResponse, type RegistrationResponseJSON } from '@simplewebauthn/server';
-import { pool, withUser, requireRole, HttpError, JWT_SECRET, invalidateUser, invalidateRolePermissions } from './core.js';
+import { pool, withUser, withUserPhoneLookup, requireRole, HttpError, JWT_SECRET, invalidateUser, invalidateRolePermissions } from './core.js';
 import { normalizePhone, normalizePhoneParts } from './phone.js';
 import { canAccessAdminPortal, requiresMfaEnrollment, requiresMfaForRoles } from './auth-types.js';
 import {
@@ -35,6 +36,7 @@ import {
   tenantOperatorRequestSchema,
 } from './platform-data-admin.js';
 import { getMyTenantDataScopes, getTenantDataScope, requireTenantDataCapability } from './tenant-data-access.js';
+import { DATABASE_ADMIN_TOOL_CATALOG, runDatabaseAdminTool } from './database-admin-tools.js';
 import { getKycRequirements, requiredKycDocuments, ConfigScope, validateMarketplaceConfig, loadMarketplaceConfig } from './marketplace-config.js';
 import { getArchitectureGovernanceSnapshot } from './architecture-governance.js';
 import {
@@ -65,7 +67,59 @@ const requireSuperAdminPromotionRole: RequestHandler = (req, _res, next) => {
   }
   return next();
 };
+const requireSuperAdminTenantContext: RequestHandler = (req, _res, next) => {
+  if (req.user?.role !== 'super_admin') return next();
+  const tenantId = z.string().uuid().safeParse(req.get('x-afrolife-platform-tenant-id'));
+  if (!tenantId.success) {
+    return next(new HttpError(422, 'Select an assigned active tenant before managing tenant users.'));
+  }
+  withUser(req.user, async (client) => (await client.query(
+    `SELECT 1 FROM platform_tenants tenant
+     JOIN platform_tenant_admins assignment ON assignment.tenant_id=tenant.id
+     WHERE tenant.id=$1 AND tenant.status='active' AND assignment.user_id=$2`,
+    [tenantId.data, req.user!.id],
+  )).rowCount === 1).then((assigned) => {
+    if (!assigned) return next(new HttpError(403, 'The selected tenant is not actively assigned to this Super Admin.'));
+    req.user = { ...req.user!, platformTenantId: tenantId.data };
+    next();
+  }, next);
+};
 const PROVISIONABLE_ROLES = ['super_admin', 'corporate_business_manager', 'compliance', 'finance', 'finance_manager', 'master_agent', 'field_agent', 'customer', 'worker', 'property_owner', 'property_vendor'] as const;
+const PLATFORM_TENANT_USER_ROLES = ['corporate_business_manager', 'master_agent', 'field_agent', 'customer', 'worker', 'property_owner', 'property_vendor'] as const;
+const PLATFORM_TENANT_ROLE_SERVICES: Partial<Record<(typeof PLATFORM_TENANT_USER_ROLES)[number], string>> = {
+  corporate_business_manager: 'agency',
+  master_agent: 'agency',
+  field_agent: 'agency',
+  customer: 'workforce',
+  worker: 'workforce',
+  property_owner: 'property',
+  property_vendor: 'property',
+};
+async function requirePlatformTenantServiceEntitlement(
+  client: PoolClient,
+  tenantId: string,
+  serviceKey: string,
+): Promise<void> {
+  const enabled = (await client.query(
+    `SELECT EXISTS (
+       SELECT 1 FROM platform_tenants t
+       JOIN platform_tenant_packages tp ON tp.tenant_id=t.id
+       JOIN platform_service_packages p ON p.id=tp.package_id AND p.active
+       JOIN platform_service_package_items i ON i.package_id=p.id AND i.service_key=$2
+       JOIN platform_services s ON s.service_key=i.service_key AND s.available
+       WHERE t.id=$1 AND t.status='active'
+         AND (
+           NOT EXISTS (SELECT 1 FROM platform_tenant_module_config c WHERE c.tenant_id=t.id)
+           OR EXISTS (
+             SELECT 1 FROM platform_tenant_module_config c
+             WHERE c.tenant_id=t.id AND $2=ANY(c.enabled_services)
+           )
+         )
+     ) AS enabled`,
+    [tenantId, serviceKey],
+  )).rows[0]?.enabled;
+  if (!enabled) throw new HttpError(409, 'The required service is not enabled for this tenant.');
+}
 const PLATFORM_SERVICE_KEYS = [
   'agency', 'workforce', 'staffing', 'property', 'marketplace', 'accounting', 'insurance',
   'sacco_mfi', 'edir', 'learning', 'privacy', 'operations', 'global_bi',
@@ -153,13 +207,13 @@ async function issue(
 }
 
 /** Five failures lock the account for 15 minutes. Once a lock has expired the count starts again at 1 (it used to stay at 5, so a single typo re-locked the account). */
-const recordFailure = (id: string) =>
-  pool.query(
+const recordFailure = (user: { id: string; role: string }) =>
+  withUser(user, (client) => client.query(
     `UPDATE users SET
        failed_logins = CASE WHEN locked_until IS NOT NULL AND locked_until <= now() THEN 1 ELSE failed_logins + 1 END,
        locked_until  = CASE WHEN (CASE WHEN locked_until IS NOT NULL AND locked_until <= now() THEN 1 ELSE failed_logins + 1 END) >= 5
                             THEN now() + interval '15 minutes' ELSE locked_until END
-     WHERE id = $1`, [id]);
+     WHERE id = $1`, [user.id]));
 
 // ================= Public: login =================
 export const loginRouter = Router();
@@ -178,12 +232,15 @@ loginRouter.post('/auth/login', h(async (req, res) => {
   if (!canonicalPhone) throw new HttpError(422, 'Enter a valid country calling code and phone number.');
   // Match the canonical form, and the raw text too so accounts saved before normalisation still work.
   const phones = [...new Set([canonicalPhone, b.phone?.trim(), b.phone_national_number?.trim()].filter(Boolean))] as string[];
-  const u = (await pool.query('SELECT id, role, active, password_hash, mfa_enabled, mfa_secret, must_change_password, locked_until FROM users WHERE phone = ANY($1::text[]) ORDER BY active DESC LIMIT 1', [phones])).rows[0];
+  const u = (await withUserPhoneLookup(phones, (client) => client.query(
+    'SELECT id, role, active, password_hash, mfa_enabled, mfa_secret, must_change_password, locked_until FROM users WHERE phone = ANY($1::text[]) ORDER BY active DESC LIMIT 1',
+    [phones],
+  ))).rows[0];
   if (u?.locked_until && new Date(u.locked_until) > new Date()) throw new HttpError(429, 'Too many failed attempts. Try again in 15 minutes.');
   const matches = await bcrypt.compare(b.password, u?.password_hash ?? DUMMY_HASH);
   const ok = Boolean(u?.password_hash) && matches;
   if (!ok || !u.active) {
-    if (u) await recordFailure(u.id);
+    if (u) await recordFailure(u);
     throw new HttpError(401, 'Invalid credentials or inactive account');
   }
   const accessOptions = await getAccessOptions(u.id, u.role);
@@ -208,12 +265,12 @@ loginRouter.post('/auth/login', h(async (req, res) => {
       if (b.trust_device && !req.secure) throw new HttpError(400, 'Trusted browsers can only be enabled over HTTPS.');
       if (!u.mfa_secret) throw new HttpError(401, 'Invalid credentials or inactive account');
       const step = verifyTotpStep(openSecret(u.mfa_secret), b.code);
-      if (step === null) { await recordFailure(u.id); throw new HttpError(401, 'Invalid code'); }
-      const consumed = await pool.query(
+      if (step === null) { await recordFailure(u); throw new HttpError(401, 'Invalid code'); }
+      const consumed = await withUser({ id: u.id, role: u.role }, (client) => client.query(
         'UPDATE users SET mfa_last_step = $2 WHERE id = $1 AND mfa_last_step < $2',
         [u.id, step],
-      );
-      if (!consumed.rowCount) { await recordFailure(u.id); throw new HttpError(401, 'Invalid code'); }
+      ));
+      if (!consumed.rowCount) { await recordFailure(u); throw new HttpError(401, 'Invalid code'); }
       if (b.trust_device) {
         const token = createTrustedDeviceToken();
         trustedDeviceToken = token;
@@ -234,7 +291,9 @@ loginRouter.post('/auth/login', h(async (req, res) => {
       }
     }
   }
-  await pool.query('UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1', [u.id]);
+  await withUser({ id: u.id, role: u.role }, (client) => client.query(
+    'UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1', [u.id],
+  ));
   if (trustedDeviceToken) res.append('Set-Cookie', trustedDeviceCookie(trustedDeviceToken));
   res.json(await issue(u, undefined, req.get('user-agent'), accessOptions));
 }));
@@ -261,12 +320,12 @@ loginRouter.post('/auth/password-recovery/request', noStore, h(async (req, res) 
   if (!phone) throw new HttpError(422, 'Enter a valid phone number.');
   if (!getWhatsAppRecoveryStatus().enabled) return recoveryUnavailable(req, res);
 
-  const user = (await pool.query(
+  const user = (await withUserPhoneLookup([phone], (client) => client.query(
     `SELECT id FROM users
      WHERE phone=$1 AND active=true AND whatsapp_opt_in=true
      ORDER BY created_at DESC LIMIT 1`,
     [phone],
-  )).rows[0];
+  ))).rows[0];
   if (!user) {
     res.status(202).json({ message: 'If this number is eligible, recovery instructions will be sent privately.' });
     return;
@@ -345,6 +404,10 @@ loginRouter.post('/auth/password-recovery/complete', noStore, h(async (req, res)
       );
       invalidCode = true;
     } else {
+      await client.query(
+        "SELECT set_config('app.user_id',$1,true), set_config('app.role','customer',true)",
+        [challenge.user_id],
+      );
       const user = (await client.query(
         'SELECT id,phone,password_hash,role FROM users WHERE id=$1 AND phone=$2 AND active=true AND whatsapp_opt_in=true FOR UPDATE',
         [challenge.user_id, phone],
@@ -483,13 +546,13 @@ loginRouter.post('/auth/signup', h(async (req, res) => {
     if (!territory.rowCount) throw new HttpError(422, 'Choose a valid territory.');
     if (b.agent_type === 'field') {
       if (!b.parent_agent_phone) throw new HttpError(422, 'A field agent needs a master agent');
-      const parent = await pool.query(
+      const parent = await withUserPhoneLookup([b.parent_agent_phone], (client) => client.query(
         `SELECT a.id, a.territory_id
          FROM agents a JOIN users u ON u.id = a.id
          WHERE u.phone = $1 AND u.role = 'master_agent' AND u.active = true
            AND a.agent_type = 'master'`,
         [b.parent_agent_phone],
-      );
+      ));
       if (!parent.rowCount || Number(parent.rows[0].territory_id) !== b.territory_id) {
         throw new HttpError(422, 'This field agent is not linked to an active master agent in the selected territory.');
       }
@@ -528,13 +591,19 @@ loginRouter.post('/auth/signup', h(async (req, res) => {
     ? b.requested_plan!
     : b.account_type === 'worker' && b.option_a_enterprise_interest ? 'enterprise' : null;
   const client = await pool.connect();
+  const userId = randomUUID();
   try {
     await client.query('BEGIN');
+    await client.query(
+      "SELECT set_config('app.service','public_signup',true), set_config('app.user_creation_id',$1,true)",
+      [userId],
+    );
     const user = await client.query(
-      `INSERT INTO users (legal_name, phone, email, role, territory_id, password_hash, must_change_password, active)
-       VALUES ($1,$2,$3,$4,$5,$6,false,false)
+      `INSERT INTO users (id,legal_name,phone,email,role,territory_id,password_hash,must_change_password,active)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,false,false)
        RETURNING id`,
       [
+        userId,
         b.legal_name,
         phone,
         b.email || null,
@@ -590,14 +659,20 @@ loginRouter.post('/auth/signup/documents', createApiRateLimiter('signup-document
   const mime = sniff(file);
   if (!mime) throw new HttpError(415, 'Only PDF, JPEG or PNG documents are accepted.');
   const tokenHash = createHash('sha256').update(token).digest('hex');
-  const row = await pool.query(
-    `SELECT u.id, u.role, s.account_type FROM signup_upload_tokens t
-     JOIN users u ON u.id = t.user_id
-     JOIN user_signups s ON s.user_id = u.id
-     WHERE t.token_hash = $1 AND t.expires_at > now() AND s.status = 'pending'`,
+  const tokenRow = (await pool.query(
+    `SELECT user_id FROM signup_upload_tokens
+     WHERE token_hash = $1 AND expires_at > now()`,
     [tokenHash],
-  );
-  const applicant = row.rows[0];
+  )).rows[0];
+  const applicant = tokenRow ? (await withUser(
+    { id: tokenRow.user_id, role: 'customer' },
+    (client) => client.query(
+      `SELECT u.id,u.role,s.account_type
+       FROM users u JOIN user_signups s ON s.user_id=u.id
+       WHERE u.id=$1 AND s.status='pending'`,
+      [tokenRow.user_id],
+    ),
+  )).rows[0] : undefined;
   if (!applicant) throw new HttpError(401, 'The sign-up upload token is invalid or expired.');
   const requirementsResult = await pool.query("SELECT config_value FROM marketplace_configuration WHERE scope='users' AND config_key='kyc_requirements'");
   const requirements = getKycRequirements(requirementsResult.rows[0]?.config_value);
@@ -646,11 +721,19 @@ loginRouter.get('/auth/signup/documents', h(async (req, res) => {
   const token = req.get('authorization')?.match(/^Signup ([A-Za-z0-9_-]{40,})$/)?.[1];
   if (!token) throw new HttpError(401, 'A valid sign-up upload token is required.');
   const tokenHash = createHash('sha256').update(token).digest('hex');
-  const applicant = (await pool.query(
-    `SELECT u.id, u.role, s.account_type FROM signup_upload_tokens t
-     JOIN users u ON u.id=t.user_id JOIN user_signups s ON s.user_id=u.id
-     WHERE t.token_hash=$1 AND t.expires_at>now() AND s.status='pending'`, [tokenHash],
+  const tokenRow = (await pool.query(
+    'SELECT user_id FROM signup_upload_tokens WHERE token_hash=$1 AND expires_at>now()',
+    [tokenHash],
   )).rows[0];
+  const applicant = tokenRow ? (await withUser(
+    { id: tokenRow.user_id, role: 'customer' },
+    (client) => client.query(
+      `SELECT u.id,u.role,s.account_type
+       FROM users u JOIN user_signups s ON s.user_id=u.id
+       WHERE u.id=$1 AND s.status='pending'`,
+      [tokenRow.user_id],
+    ),
+  )).rows[0] : undefined;
   if (!applicant) throw new HttpError(401, 'The sign-up upload token is invalid or expired.');
   const config = (await pool.query("SELECT config_value FROM marketplace_configuration WHERE scope='users' AND config_key='kyc_requirements'")).rows[0]?.config_value;
   const required = requiredKycDocuments(config, applicant.account_type);
@@ -946,14 +1029,333 @@ adminRouter.get('/platform/my-tenants', requireRole('super_admin'), h(async (req
        COALESCE(jsonb_agg(DISTINCT jsonb_build_object('package_key',p.package_key,'display_name',p.display_name,
          'services',COALESCE((SELECT jsonb_agg(i.service_key ORDER BY i.service_key)
            FROM platform_service_package_items i WHERE i.package_id=p.id),'[]'::jsonb)))
-         FILTER (WHERE p.id IS NOT NULL),'[]'::jsonb) AS configured_packages
+         FILTER (WHERE p.id IS NOT NULL),'[]'::jsonb) AS configured_packages,
+       COALESCE((
+         SELECT jsonb_agg(jsonb_build_object(
+           'id',u.id,'legal_name',u.legal_name,'phone',u.phone,'role',u.role,
+           'active',u.active,'territory_id',u.territory_id,'status',tu.status
+         ) ORDER BY u.legal_name)
+         FROM platform_tenant_users tu JOIN users u ON u.id=tu.user_id
+         WHERE tu.tenant_id=t.id AND tu.status='active'
+       ),'[]'::jsonb) AS tenant_users,
+       COALESCE((
+         SELECT jsonb_agg(jsonb_build_object(
+           'id',entity.id,'tenant_key',entity.tenant_key,'display_name',entity.display_name,
+           'tenant_type',entity.tenant_type,'owner_user_id',entity.owner_user_id,
+           'owner_name',owner.legal_name,'status',entity.status
+         ) ORDER BY entity.display_name)
+         FROM platform_business_tenants entity
+         JOIN users owner ON owner.id=entity.owner_user_id
+         WHERE entity.platform_tenant_id=t.id
+       ),'[]'::jsonb) AS business_entities,
+       COALESCE((
+         SELECT jsonb_agg(jsonb_build_object(
+           'id',vendor.id,'name',vendor.name,'active',vendor.active
+         ) ORDER BY vendor.name)
+         FROM property_vendors vendor WHERE vendor.platform_tenant_id=t.id
+       ),'[]'::jsonb) AS property_vendors,
+       COALESCE((
+         SELECT jsonb_agg(jsonb_build_object(
+           'id',property_tenant.id,'tenant_key',property_tenant.tenant_key,
+           'legal_name',property_tenant.legal_name
+         ) ORDER BY property_tenant.legal_name)
+         FROM property_operating_tenants property_tenant
+         WHERE property_tenant.status='active'
+           AND EXISTS (
+             SELECT 1 FROM property_operating_tenant_members property_member
+             JOIN platform_tenant_users deployment_member
+               ON deployment_member.user_id=property_member.user_id
+              AND deployment_member.tenant_id=t.id
+              AND deployment_member.status='active'
+             WHERE property_member.tenant_system_id=property_tenant.id
+               AND property_member.status='active'
+           )
+       ),'[]'::jsonb) AS property_operating_tenants,
+       COALESCE((
+         SELECT jsonb_agg(jsonb_build_object(
+           'id',entity.id,'tenant_key',entity.tenant_key,'display_name',entity.display_name,
+           'tenant_type',entity.tenant_type,'owner_user_id',entity.owner_user_id,
+           'owner_name',owner.legal_name,'status',entity.status
+         ) ORDER BY entity.display_name)
+         FROM platform_business_tenants entity
+         JOIN users owner ON owner.id=entity.owner_user_id
+         WHERE entity.platform_tenant_id IS NULL
+           AND (
+             entity.owner_user_id=$1
+             OR EXISTS (
+               SELECT 1 FROM platform_tenant_users member
+               JOIN platform_tenant_admins assigned ON assigned.tenant_id=member.tenant_id
+               WHERE member.user_id=entity.owner_user_id AND member.status='active'
+                 AND assigned.user_id=$1
+             )
+           )
+       ),'[]'::jsonb) AS eligible_entities,
+       COALESCE((
+         SELECT jsonb_agg(jsonb_build_object(
+           'id',candidate.id,'legal_name',candidate.legal_name,'role',candidate.role,
+           'active',candidate.active,'territory_id',candidate.territory_id
+         ) ORDER BY candidate.legal_name)
+         FROM users candidate
+         WHERE candidate.role=ANY($2::text[])
+           AND NOT EXISTS (
+             SELECT 1 FROM platform_tenant_users current_member
+             WHERE current_member.tenant_id=t.id AND current_member.user_id=candidate.id
+               AND current_member.status='active'
+           )
+           AND (
+             candidate.created_by=$1
+             OR EXISTS (
+               SELECT 1 FROM platform_tenant_users other_member
+               JOIN platform_tenant_admins other_admin
+                 ON other_admin.tenant_id=other_member.tenant_id AND other_admin.user_id=$1
+               WHERE other_member.user_id=candidate.id AND other_member.status='active'
+             )
+           )
+       ),'[]'::jsonb) AS eligible_users
      FROM platform_tenant_admins a JOIN platform_tenants t ON t.id=a.tenant_id
      LEFT JOIN platform_tenant_packages tp ON tp.tenant_id=t.id
      LEFT JOIN platform_service_packages p ON p.id=tp.package_id AND p.active
      WHERE a.user_id=$1 GROUP BY t.id,a.assigned_at ORDER BY t.display_name`,
-    [req.user!.id],
+    [req.user!.id, PLATFORM_TENANT_USER_ROLES],
   )).rows);
   res.json(tenants);
+}));
+
+adminRouter.put('/platform/my-tenants/:tenantId/users/:userId', requireRole('super_admin'), h(async (req, res) => {
+  const tenantId = z.string().uuid().parse(req.params.tenantId);
+  const userId = z.string().uuid().parse(req.params.userId);
+  const updated = await withUser(req.user!, async (client) => {
+    const tenant = (await client.query(
+      `SELECT t.id,t.status FROM platform_tenants t
+       JOIN platform_tenant_admins a ON a.tenant_id=t.id
+       WHERE t.id=$1 AND a.user_id=$2`,
+      [tenantId, req.user!.id],
+    )).rows[0];
+    if (!tenant) throw new HttpError(404, 'Assigned tenant not found.');
+    if (tenant.status !== 'active') throw new HttpError(409, 'Only active assigned tenants can receive users.');
+    const target = (await client.query(
+      `SELECT u.id,u.role,u.created_by,s.vendor_id
+       FROM users u LEFT JOIN user_signups s ON s.user_id=u.id
+       WHERE u.id=$1 AND u.role=ANY($2::text[])
+         AND (
+           u.created_by=$3 OR EXISTS (
+             SELECT 1 FROM platform_tenant_users member
+             JOIN platform_tenant_admins assigned ON assigned.tenant_id=member.tenant_id
+             WHERE member.user_id=u.id AND member.status='active' AND assigned.user_id=$3
+           )
+         )
+       FOR UPDATE OF u`,
+      [userId, PLATFORM_TENANT_USER_ROLES, req.user!.id],
+    )).rows[0];
+    if (!target) throw new HttpError(404, 'Eligible tenant user not found.');
+    const requiredService = PLATFORM_TENANT_ROLE_SERVICES[target.role as keyof typeof PLATFORM_TENANT_ROLE_SERVICES];
+    if (requiredService) {
+      await requirePlatformTenantServiceEntitlement(client, tenantId, requiredService);
+    }
+    if (target.role === 'property_vendor') {
+      const vendor = (await client.query(
+        'SELECT id FROM property_vendors WHERE id=$1 AND platform_tenant_id=$2',
+        [target.vendor_id, tenantId],
+      )).rows[0];
+      if (!vendor) throw new HttpError(422, 'Property-vendor users must be linked to a vendor in this tenant.');
+    }
+    const row = (await client.query(
+      `INSERT INTO platform_tenant_users(tenant_id,user_id,assigned_by,status)
+       VALUES($1,$2,$3,'active')
+       ON CONFLICT(tenant_id,user_id) DO UPDATE
+       SET assigned_by=EXCLUDED.assigned_by,status='active',updated_at=now()
+       RETURNING tenant_id,user_id,status,assigned_at,updated_at`,
+      [tenantId, userId, req.user!.id],
+    )).rows[0];
+    await client.query(
+      `UPDATE platform_business_tenants SET platform_tenant_id=$2,config_version=config_version+1,updated_at=now()
+       WHERE owner_user_id=$1 AND (platform_tenant_id IS NULL OR platform_tenant_id=$2)`,
+      [userId, tenantId],
+    );
+    await client.query(
+      `INSERT INTO platform_tenant_events(tenant_id,actor_id,event_type,event_data)
+       VALUES($1,$2,'tenant_user_assigned',$3)`,
+      [tenantId, req.user!.id, JSON.stringify({ user_id: userId, role: target.role })],
+    );
+    await audit(client, req.user!.id, 'platform_tenant_user_assigned', 'platform_tenant', tenantId, null, {
+      user_id: userId, role: target.role,
+    });
+    return row;
+  });
+  res.json(updated);
+}));
+
+adminRouter.delete('/platform/my-tenants/:tenantId/users/:userId', requireRole('super_admin'), h(async (req, res) => {
+  const tenantId = z.string().uuid().parse(req.params.tenantId);
+  const userId = z.string().uuid().parse(req.params.userId);
+  await withUser(req.user!, async (client) => {
+    const membership = (await client.query(
+      `UPDATE platform_tenant_users member
+       SET status='inactive',updated_at=now()
+       WHERE member.tenant_id=$1 AND member.user_id=$2 AND member.status='active'
+         AND EXISTS (
+           SELECT 1 FROM platform_tenant_admins a
+           WHERE a.tenant_id=member.tenant_id AND a.user_id=$3
+         )
+       RETURNING member.user_id`,
+      [tenantId, userId, req.user!.id],
+    )).rows[0];
+    if (!membership) throw new HttpError(404, 'Active tenant user assignment not found.');
+    await client.query(
+      `INSERT INTO platform_tenant_events(tenant_id,actor_id,event_type,event_data)
+       VALUES($1,$2,'tenant_user_unassigned',$3)`,
+      [tenantId, req.user!.id, JSON.stringify({ user_id: userId })],
+    );
+    await audit(client, req.user!.id, 'platform_tenant_user_unassigned', 'platform_tenant', tenantId, {
+      user_id: userId,
+    }, null);
+  });
+  res.sendStatus(204);
+}));
+
+adminRouter.post('/platform/my-tenants/:tenantId/entities/:entityId', requireRole('super_admin'), h(async (req, res) => {
+  const tenantId = z.string().uuid().parse(req.params.tenantId);
+  const entityId = z.string().uuid().parse(req.params.entityId);
+  const entity = await withUser(req.user!, async (client) => {
+    const tenant = (await client.query(
+      `SELECT t.id,t.status FROM platform_tenants t
+       JOIN platform_tenant_admins a ON a.tenant_id=t.id
+       WHERE t.id=$1 AND a.user_id=$2`,
+      [tenantId, req.user!.id],
+    )).rows[0];
+    if (!tenant) throw new HttpError(404, 'Assigned tenant not found.');
+    if (tenant.status !== 'active') throw new HttpError(409, 'Only active assigned tenants can receive entities.');
+    const target = (await client.query(
+      `SELECT entity.id,entity.platform_tenant_id,entity.owner_user_id,entity.tenant_type
+       FROM platform_business_tenants entity
+       WHERE entity.id=$1 AND (
+         entity.owner_user_id=$2 OR EXISTS (
+           SELECT 1 FROM platform_tenant_users member
+           WHERE member.tenant_id=$3 AND member.user_id=entity.owner_user_id AND member.status='active'
+         )
+       )
+       FOR UPDATE`,
+      [entityId, req.user!.id, tenantId],
+    )).rows[0];
+    if (!target) throw new HttpError(404, 'Business entity is not in this tenant user scope.');
+    if (target.platform_tenant_id && target.platform_tenant_id !== tenantId) {
+      throw new HttpError(409, 'Business entities cannot be moved between deployment tenants.');
+    }
+    if (target.tenant_type === 'agent_network') {
+      await requirePlatformTenantServiceEntitlement(client, tenantId, 'agency');
+    }
+    const updated = (await client.query(
+      `UPDATE platform_business_tenants
+       SET platform_tenant_id=$2,config_version=config_version+1,updated_at=now()
+       WHERE id=$1
+       RETURNING id,tenant_key,display_name,tenant_type,owner_user_id,platform_tenant_id,status,config_version`,
+      [entityId, tenantId],
+    )).rows[0];
+    await client.query(
+      `INSERT INTO platform_business_tenant_events(tenant_id,actor_id,event_type,event_data)
+       VALUES($1,$2,'platform_tenant_assigned',$3)`,
+      [entityId, req.user!.id, JSON.stringify({ platform_tenant_id: tenantId })],
+    );
+    await client.query(
+      `INSERT INTO platform_tenant_events(tenant_id,actor_id,event_type,event_data)
+       VALUES($1,$2,'business_entity_assigned',$3)`,
+      [tenantId, req.user!.id, JSON.stringify({ business_entity_id: entityId })],
+    );
+    await audit(client, req.user!.id, 'platform_business_entity_assigned', 'platform_business_tenant', entityId, null, {
+      platform_tenant_id: tenantId,
+    });
+    return updated;
+  });
+  res.json(entity);
+}));
+
+adminRouter.delete('/platform/my-tenants/:tenantId/entities/:entityId', requireRole('super_admin'), h(async (req, res) => {
+  const tenantId = z.string().uuid().parse(req.params.tenantId);
+  const entityId = z.string().uuid().parse(req.params.entityId);
+  await withUser(req.user!, async (client) => {
+    const entity = (await client.query(
+      `SELECT entity.id FROM platform_business_tenants entity
+       JOIN platform_tenant_admins a ON a.tenant_id=entity.platform_tenant_id
+       WHERE entity.id=$1 AND entity.platform_tenant_id=$2 AND a.user_id=$3
+       FOR UPDATE OF entity`,
+      [entityId, tenantId, req.user!.id],
+    )).rows[0];
+    if (!entity) throw new HttpError(404, 'Assigned business entity not found.');
+    await client.query(
+      `INSERT INTO platform_business_tenant_events(tenant_id,actor_id,event_type,event_data)
+       VALUES($1,$2,'platform_tenant_unassigned',$3)`,
+      [entityId, req.user!.id, JSON.stringify({ platform_tenant_id: tenantId })],
+    );
+    await client.query(
+      `UPDATE platform_business_tenants
+       SET platform_tenant_id=NULL,config_version=config_version+1,updated_at=now()
+       WHERE id=$1`,
+      [entityId],
+    );
+    await client.query(
+      `INSERT INTO platform_tenant_events(tenant_id,actor_id,event_type,event_data)
+       VALUES($1,$2,'business_entity_unassigned',$3)`,
+      [tenantId, req.user!.id, JSON.stringify({ business_entity_id: entityId })],
+    );
+    await audit(client, req.user!.id, 'platform_business_entity_unassigned', 'platform_business_tenant', entityId, {
+      platform_tenant_id: tenantId,
+    }, null);
+  });
+  res.sendStatus(204);
+}));
+
+adminRouter.post('/platform/my-tenants/:tenantId/vendors', requireRole('super_admin'), h(async (req, res) => {
+  const tenantId = z.string().uuid().parse(req.params.tenantId);
+  const body = z.object({
+    name: z.string().trim().min(2).max(200),
+    tax_id: z.string().trim().max(80).optional(),
+    phone: z.string().trim().max(40).optional(),
+    email: z.string().email().optional(),
+    property_tenant_system_id: z.string().uuid(),
+  }).strict().parse(req.body);
+  const vendor = await withUser({
+    ...req.user!,
+    platformTenantId: tenantId,
+    propertyTenantSystemId: body.property_tenant_system_id,
+  }, async (client) => {
+    const tenant = (await client.query(
+      `SELECT t.id,t.status FROM platform_tenants t
+       JOIN platform_tenant_admins a ON a.tenant_id=t.id
+       WHERE t.id=$1 AND a.user_id=$2`,
+      [tenantId, req.user!.id],
+    )).rows[0];
+    if (!tenant) throw new HttpError(404, 'Assigned tenant not found.');
+    if (tenant.status !== 'active') throw new HttpError(409, 'Only active assigned tenants can receive entities.');
+    await requirePlatformTenantServiceEntitlement(client, tenantId, 'property');
+    const propertyTenant = (await client.query(
+      `SELECT id FROM property_operating_tenants
+       WHERE id=$1 AND status='active'
+         AND app_can_access_platform_property_tenant(id)`,
+      [body.property_tenant_system_id],
+    )).rows[0];
+    if (!propertyTenant) {
+      throw new HttpError(422, 'Choose an active property tenant that has members in this deployment.');
+    }
+    const created = (await client.query(
+      `INSERT INTO property_vendors(name,tax_id,phone,email,created_by,platform_tenant_id,tenant_system_id)
+       VALUES($1,$2,$3,$4,$5,$6,$7)
+       RETURNING id,name,tax_id,phone,email,active,platform_tenant_id,tenant_system_id,created_at`,
+      [
+        body.name, body.tax_id ?? null, body.phone ?? null, body.email ?? null,
+        req.user!.id, tenantId, body.property_tenant_system_id,
+      ],
+    )).rows[0];
+    await client.query(
+      `INSERT INTO platform_tenant_events(tenant_id,actor_id,event_type,event_data)
+       VALUES($1,$2,'tenant_updated',$3)`,
+      [tenantId, req.user!.id, JSON.stringify({ entity_type: 'property_vendor', entity_id: created.id })],
+    );
+    await audit(client, req.user!.id, 'platform_tenant_vendor_created', 'property_vendor', created.id, null, {
+      tenant_id: tenantId, name: body.name,
+    });
+    return created;
+  });
+  res.status(201).json(vendor);
 }));
 
 adminRouter.patch('/platform/my-tenants/:tenantId/registration', requireRole('super_admin'), h(async (req, res) => {
@@ -1164,6 +1566,16 @@ adminRouter.delete('/platform/tenants/:tenantId/admins/:userId', requirePlatform
 adminRouter.get('/platform/my-data-capabilities', h(async (req, res) => {
   const scopes = await withUser(req.user!, (client) => getMyTenantDataScopes(client, req.user!.id));
   res.json(scopes);
+}));
+
+adminRouter.get('/platform/admin/database-tools', requireGlobalAdmin, (_req, res) => {
+  res.json(DATABASE_ADMIN_TOOL_CATALOG);
+});
+
+adminRouter.get('/platform/admin/database-tools/:toolId', requireGlobalAdmin, h(async (req, res) => {
+  const toolId = z.enum(DATABASE_ADMIN_TOOL_CATALOG.map((tool) => tool.id) as [string, ...string[]]).parse(req.params.toolId);
+  const result = await withUser(req.user!, (client) => runDatabaseAdminTool(toolId, client));
+  res.json({ tool: toolId, read_only: true, result });
 }));
 
 adminRouter.get('/platform/my-data/:tenantId/workspace', h(async (req, res) => {
@@ -1903,7 +2315,7 @@ adminRouter.patch('/role-access', requireGlobalSystemAdmin, h(async (req, res) =
 }));
 
 adminRouter.get('/auth/me', h(async (req, res) => {
-  const r = await pool.query(`
+  const r = await withUser(req.user!, (client) => client.query(`
     SELECT u.legal_name, u.role, u.kyc_status, u.mfa_enabled, u.whatsapp_opt_in, u.must_change_password,
            COALESCE(s.requested_plan, 'free') AS service_plan,
            COALESCE(s.payment_status, 'not_configured') AS service_payment_status,
@@ -1912,7 +2324,7 @@ adminRouter.get('/auth/me', h(async (req, res) => {
            COALESCE(s.status = 'approved' AND s.payment_status = 'paid' AND s.requested_plan = 'enterprise', false) AS enterprise_features_enabled
     FROM users u LEFT JOIN user_signups s ON s.user_id = u.id
     WHERE u.id = $1
-  `, [req.user!.id]);
+  `, [req.user!.id]));
   res.json({
     ...r.rows[0],
     role: req.user!.role,
@@ -1936,7 +2348,8 @@ adminRouter.post('/auth/access-role', h(async (req, res) => {
   const allowed = role === primaryRole || (req.user!.accessOptions ?? []).includes(role);
   if (!allowed) throw new HttpError(403, 'This access mode is not assigned to your account.');
   if (process.env.REQUIRE_MFA_FOR_STAFF === '1' && MFA_STAFF.includes(role)) {
-    const account = (await pool.query('SELECT mfa_enabled FROM users WHERE id=$1', [req.user!.id])).rows[0];
+    const account = (await withUser(req.user!, (client) =>
+      client.query('SELECT mfa_enabled FROM users WHERE id=$1', [req.user!.id]))).rows[0];
     if (!account?.mfa_enabled) throw new HttpError(403, 'Set up multi-factor authentication before using administrator access.');
   }
   await withUser(req.user!, async (client) => {
@@ -2062,7 +2475,8 @@ adminRouter.delete('/auth/telegram/link', h(async (req, res) => {
 
 adminRouter.post('/auth/change-password', h(async (req, res) => {
   const b = z.object({ current: z.string().min(1).max(200), next: z.string().min(8).max(72) }).parse(req.body); // bcrypt only reads the first 72 bytes
-  const u = (await pool.query('SELECT id, role, phone, password_hash, mfa_enabled FROM users WHERE id = $1', [req.user!.id])).rows[0];
+  const u = (await withUser(req.user!, (client) =>
+    client.query('SELECT id, role, phone, password_hash, mfa_enabled FROM users WHERE id = $1', [req.user!.id]))).rows[0];
   if (!(await bcrypt.compare(b.current, u.password_hash))) throw new HttpError(401, 'Current password is incorrect');
   const bad = passwordProblem(b.next, u.phone);
   if (bad) throw new HttpError(422, bad);
@@ -2231,16 +2645,27 @@ adminRouter.delete('/auth/passkeys/:id', h(async (req, res) => {
 }));
 
 adminRouter.post('/auth/mfa/setup', h(async (req, res) => {
-  const u = (await pool.query('SELECT phone, mfa_enabled FROM users WHERE id = $1', [req.user!.id])).rows[0];
-  if (u.mfa_enabled) throw new HttpError(409, 'Two-factor sign-in is already on. Turn it off first to set it up again.');
-  const secret = newSecret();
-  await pool.query('UPDATE users SET mfa_secret = $2, mfa_last_step = -1 WHERE id = $1', [req.user!.id, seal(secret, MFA_KEY)]);
-  res.json({ secret, uri: otpauthUri(secret, u.phone) });
+  const setup = await withUser(req.user!, async (client) => {
+    const user = (await client.query(
+      'SELECT phone,mfa_enabled FROM users WHERE id=$1 FOR UPDATE', [req.user!.id],
+    )).rows[0];
+    if (!user) throw new HttpError(404, 'User not found.');
+    if (user.mfa_enabled) throw new HttpError(409, 'Two-factor sign-in is already on. Turn it off first to set it up again.');
+    const secret = newSecret();
+    const updated = await client.query(
+      'UPDATE users SET mfa_secret=$2,mfa_last_step=-1 WHERE id=$1 AND mfa_enabled=false',
+      [req.user!.id, seal(secret, MFA_KEY)],
+    );
+    if (!updated.rowCount) throw new HttpError(409, 'Two-factor setup changed. Start setup again.');
+    return { secret, phone: user.phone };
+  });
+  res.json({ secret: setup.secret, uri: otpauthUri(setup.secret, setup.phone) });
 }));
 
 adminRouter.post('/auth/mfa/enable', h(async (req, res) => {
   const { code, trust_device } = z.object({ code: z.string(), trust_device: z.literal('on').optional() }).parse(req.body);
-  const u = (await pool.query('SELECT id, role, mfa_secret, must_change_password FROM users WHERE id = $1', [req.user!.id])).rows[0];
+  const u = (await withUser(req.user!, (client) =>
+    client.query('SELECT id, role, mfa_secret, must_change_password FROM users WHERE id = $1', [req.user!.id]))).rows[0];
   if (!u.mfa_secret) throw new HttpError(409, 'Start setup first');
   if (trust_device && !req.secure) throw new HttpError(400, 'Trusted browsers can only be enabled over HTTPS.');
   const step = verifyTotpStep(openSecret(u.mfa_secret), code);
@@ -2276,7 +2701,8 @@ adminRouter.post('/auth/mfa/enable', h(async (req, res) => {
 
 adminRouter.post('/auth/mfa/disable', h(async (req, res) => {
   const b = z.object({ password: z.string(), code: z.string() }).parse(req.body);
-  const u = (await pool.query('SELECT id, role, password_hash, mfa_secret, mfa_enabled FROM users WHERE id = $1', [req.user!.id])).rows[0];
+  const u = (await withUser(req.user!, (client) =>
+    client.query('SELECT id, role, password_hash, mfa_secret, mfa_enabled FROM users WHERE id = $1', [req.user!.id]))).rows[0];
   if (!u.mfa_enabled) throw new HttpError(409, 'Two-factor sign-in is not on');
   if (requiresMfaEnrollment(u.role)) throw new HttpError(403, 'Two-factor sign-in is required for your role');
   const step = verifyTotpStep(openSecret(u.mfa_secret), b.code);
@@ -2308,8 +2734,8 @@ adminRouter.patch('/auth/preferences', h(async (req, res) => {
 }));
 
 // ================= Users: create, verify, activate (two different people) =================
-adminRouter.get('/users', requireRole('global_admin', 'compliance', 'corporate_business_manager', 'super_admin'), h(async (_req, res) => {
-  const users = await withUser(_req.user!, async (c) => (await c.query(
+adminRouter.get('/users', requireRole('global_admin', 'compliance', 'corporate_business_manager', 'super_admin'), requireSuperAdminTenantContext, h(async (req, res) => {
+  const users = await withUser(req.user!, async (c) => (await c.query(
     `SELECT u.id, u.legal_name, u.phone, u.role, u.territory_id, u.kyc_status, u.active, u.mfa_enabled, u.created_at, u.created_by,
             s.account_type AS signup_account_type, s.requested_plan, s.payment_status AS signup_payment_status,
             s.status AS signup_status, s.pension_match_interest, s.edir_member_interest,
@@ -2317,11 +2743,14 @@ adminRouter.get('/users', requireRole('global_admin', 'compliance', 'corporate_b
             (SELECT count(*)::int FROM user_documents d WHERE d.user_id = u.id) AS kyc_document_count
      FROM users u LEFT JOIN user_signups s ON s.user_id = u.id LEFT JOIN agents a ON a.id = u.id
      WHERE $1::text IN ('global_admin','compliance')
+        OR ($1::text='super_admin' AND u.role='super_admin')
         OR u.created_by=$2
-        OR ($1::text='super_admin' AND u.role='super_admin'
-            AND (u.active=false OR (u.active=true AND u.mfa_enabled=true)))
+        OR ($1::text='super_admin' AND EXISTS (
+          SELECT 1 FROM platform_tenant_users member
+          WHERE member.tenant_id=$3 AND member.user_id=u.id AND member.status='active'
+        ))
      ORDER BY u.created_at DESC LIMIT 300`,
-    [_req.user!.role,_req.user!.id],
+    [req.user!.role,req.user!.id,req.user!.platformTenantId ?? null],
   )).rows);
   res.json(users);
 }));
@@ -2336,7 +2765,7 @@ function accountRoleGroup(role: string) {
   return Object.entries(ACCOUNT_ROLE_GROUPS).find(([, roles]) => (roles as readonly string[]).includes(role))?.[0];
 }
 
-adminRouter.patch('/users/:id/role', requireRole('global_admin', 'super_admin'), h(async (req, res) => {
+adminRouter.patch('/users/:id/role', requireRole('global_admin', 'super_admin'), requireSuperAdminTenantContext, h(async (req, res) => {
   const body = z.object({
     role: z.enum([
       'corporate_business_manager', 'compliance', 'finance', 'finance_manager',
@@ -2350,8 +2779,13 @@ adminRouter.patch('/users/:id/role', requireRole('global_admin', 'super_admin'),
   const result = await withUser(req.user!, async (c) => {
     const target = (await c.query(
       `SELECT id, role, active, created_by, territory_id FROM users
-       WHERE id=$1 AND ($2::text='global_admin' OR created_by=$3) FOR UPDATE`,
-      [userId, req.user!.role, req.user!.id],
+     WHERE id=$1 AND ($2::text='global_admin' OR (
+       created_by=$3 AND ($2::text<>'super_admin' OR EXISTS (
+         SELECT 1 FROM platform_tenant_users member
+          WHERE member.tenant_id=$4 AND member.user_id=users.id AND member.status='active'
+       ))
+     )) FOR UPDATE`,
+       [userId, req.user!.role, req.user!.id, req.user!.platformTenantId ?? null],
     )).rows[0];
     if (!target) throw new HttpError(404, 'User not found.');
     if (req.user!.role === 'super_admin' && !AGENT_ROLES.includes(body.role)) {
@@ -2606,10 +3040,11 @@ adminRouter.patch('/business-rules', requireRole('global_admin'), h(async (req, 
   res.json(result);
 }));
 
-adminRouter.post('/users', requireRole('global_admin','super_admin','master_agent','corporate_business_manager'), h(async (req, res) => {
+adminRouter.post('/users', requireRole('global_admin','super_admin','master_agent','corporate_business_manager'), requireSuperAdminTenantContext, h(async (req, res) => {
   const b = z.object({
     legal_name: z.string().min(2), phone: Phone, email: z.string().email().optional(),
     role: z.enum(PROVISIONABLE_ROLES), territory_id: z.number().int().optional(), parent_agent_id: z.string().uuid().optional(),
+    platform_tenant_id: z.string().uuid().optional(),
     requested_plan: z.enum(['free','pro','enterprise']).optional(),
     service_specialization: z.enum(['financial_service', 'growth_partnership', 'workforce_property']).optional(),
     vendor_id: z.string().uuid().optional(),
@@ -2617,14 +3052,23 @@ adminRouter.post('/users', requireRole('global_admin','super_admin','master_agen
   if (req.user!.role === 'corporate_business_manager' && !['master_agent','field_agent'].includes(b.role)) {
     throw new HttpError(403, 'Business Admins may onboard direct Master Agents and Field Agents only.');
   }
-  if (req.user!.role === 'super_admin' && !['master_agent','field_agent'].includes(b.role)) {
-    throw new HttpError(403, 'Super Admins may onboard Master Agents and Field Agents only.');
+  if (req.user!.role === 'super_admin' && !PLATFORM_TENANT_USER_ROLES.includes(b.role as typeof PLATFORM_TENANT_USER_ROLES[number])) {
+    throw new HttpError(403, 'Super Admins may onboard only tenant business and agent roles.');
+  }
+  if (req.user!.role === 'super_admin' && !b.platform_tenant_id) {
+    throw new HttpError(422, 'Select an assigned platform tenant before onboarding a user.');
+  }
+  if (req.user!.role === 'super_admin' && b.platform_tenant_id !== req.user!.platformTenantId) {
+    throw new HttpError(403, 'The selected platform tenant does not match the active tenant context.');
+  }
+  if (req.user!.role !== 'super_admin' && b.platform_tenant_id) {
+    throw new HttpError(403, 'Only Super Admin tenant onboarding may assign a platform tenant.');
   }
   if (req.user!.role === 'master_agent' && b.role !== 'field_agent') {
     throw new HttpError(403, 'Master Agents may onboard Field Agents only.');
   }
-  if (b.role === 'property_vendor' && req.user!.role !== 'global_admin') {
-    throw new HttpError(403, 'Only a Global Admin may provision a property-vendor account.');
+  if (b.role === 'property_vendor' && !['global_admin', 'super_admin'].includes(req.user!.role)) {
+    throw new HttpError(403, 'Only a platform administrator may provision a property-vendor account.');
   }
   if (b.role === 'property_vendor' && !b.vendor_id) {
     throw new HttpError(422, 'Choose the property-vendor business for this portal account.');
@@ -2637,29 +3081,52 @@ adminRouter.post('/users', requireRole('global_admin','super_admin','master_agen
   if (AGENT_ROLES.includes(b.role) && !b.requested_plan) throw new HttpError(422, 'Agents need an approved service plan selection.');
   if (!AGENT_ROLES.includes(b.role) && b.service_specialization) throw new HttpError(422, 'Specialization is only available for agents');
   const temp = randomPassword();
+  const userId = randomUUID();
   let uploadToken: string | undefined;
-  const user = await withUser(req.user!, async (c) => {
+  const user = await withUser({
+    ...req.user!,
+    platformTenantId: b.platform_tenant_id ?? undefined,
+  }, async (c) => {
+    if (b.platform_tenant_id) {
+      const tenant = (await c.query(
+        `SELECT t.id FROM platform_tenants t
+         JOIN platform_tenant_admins a ON a.tenant_id=t.id
+         WHERE t.id=$1 AND t.status='active' AND a.user_id=$2`,
+        [b.platform_tenant_id, req.user!.id],
+      )).rows[0];
+      if (!tenant) throw new HttpError(404, 'Assigned active tenant not found.');
+      const requiredService = PLATFORM_TENANT_ROLE_SERVICES[b.role as typeof PLATFORM_TENANT_USER_ROLES[number]];
+      if (requiredService) {
+        await requirePlatformTenantServiceEntitlement(c, b.platform_tenant_id, requiredService);
+      }
+    }
     if (b.role === 'field_agent') {
       const parent = (await c.query(
         `SELECT a.id FROM agents a JOIN users u ON u.id=a.id
          WHERE a.id=$1 AND a.agent_type='master' AND u.role='master_agent' AND u.active=true AND a.territory_id=$2
            AND ($3::text NOT IN ('corporate_business_manager','super_admin') OR u.created_by=$4)
+           AND ($3::text <> 'super_admin' OR EXISTS (
+             SELECT 1 FROM platform_tenant_users scoped
+             WHERE scoped.tenant_id=$5 AND scoped.user_id=u.id AND scoped.status='active'
+           ))
            AND ($3::text <> 'master_agent' OR a.id=$4)`,
-        [b.parent_agent_id,b.territory_id,req.user!.role,req.user!.id],
+        [b.parent_agent_id,b.territory_id,req.user!.role,req.user!.id,b.platform_tenant_id ?? null],
       )).rows[0];
       if (!parent) throw new HttpError(422, 'Choose an active Master Agent in the selected territory.');
     }
     if (b.role === 'property_vendor') {
       const vendor = (await c.query(
-        'SELECT id FROM property_vendors WHERE id=$1 AND active FOR UPDATE',
-        [b.vendor_id],
+        `SELECT id FROM property_vendors WHERE id=$1 AND active
+           AND ($2::text <> 'super_admin' OR platform_tenant_id=$3) FOR UPDATE`,
+        [b.vendor_id, req.user!.role, b.platform_tenant_id ?? null],
       )).rows[0];
       if (!vendor) throw new HttpError(422, 'Choose an active property-vendor business.');
     }
+    await c.query("SELECT set_config('app.user_creation_id',$1,true)", [userId]);
     const r = await c.query(
-      `INSERT INTO users (legal_name, phone, email, role, territory_id, password_hash, must_change_password, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,true,$7) RETURNING id, legal_name, phone, role, kyc_status, active`,
-      [b.legal_name, b.phone, b.email ?? null, b.role, b.territory_id ?? null, await bcrypt.hash(temp, 12), req.user!.id],
+      `INSERT INTO users (id,legal_name,phone,email,role,territory_id,password_hash,must_change_password,created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8) RETURNING id,legal_name,phone,role,kyc_status,active`,
+      [userId,b.legal_name,b.phone,b.email ?? null,b.role,b.territory_id ?? null,await bcrypt.hash(temp, 12),req.user!.id],
     );
     if (AGENT_ROLES.includes(b.role)) {
       await c.query(
@@ -2673,6 +3140,36 @@ adminRouter.post('/users', requireRole('global_admin','super_admin','master_agen
         `INSERT INTO user_signups(user_id,account_type,payment_status,vendor_id)
          VALUES($1,'property_vendor','not_required',$2)`,
         [r.rows[0].id,b.vendor_id],
+      );
+    }
+    if (b.platform_tenant_id) {
+      await c.query(
+        `INSERT INTO platform_tenant_users(tenant_id,user_id,assigned_by,status)
+         VALUES($1,$2,$3,'active')`,
+        [b.platform_tenant_id, r.rows[0].id, req.user!.id],
+      );
+      const entityOwner = b.role === 'master_agent'
+        ? r.rows[0].id
+        : b.role === 'field_agent' ? b.parent_agent_id : null;
+      if (entityOwner) {
+        await c.query(
+          `UPDATE platform_business_tenants
+           SET platform_tenant_id=$2,config_version=config_version+1,updated_at=now()
+           WHERE owner_user_id=$1 AND (platform_tenant_id IS NULL OR platform_tenant_id=$2)`,
+          [entityOwner, b.platform_tenant_id],
+        );
+      }
+      if (b.role === 'property_vendor') {
+        await c.query(
+          `UPDATE property_vendors SET platform_tenant_id=$2
+           WHERE id=$1 AND platform_tenant_id=$2`,
+          [b.vendor_id, b.platform_tenant_id],
+        );
+      }
+      await c.query(
+        `INSERT INTO platform_tenant_events(tenant_id,actor_id,event_type,event_data)
+         VALUES($1,$2,'tenant_user_assigned',$3)`,
+        [b.platform_tenant_id, req.user!.id, JSON.stringify({ user_id: r.rows[0].id, role: b.role })],
       );
     }
     if (AGENT_ROLES.includes(b.role) || b.role === 'property_vendor') {
