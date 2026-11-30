@@ -102,9 +102,10 @@ test('workspace modules are hidden when their service is disabled or unhealthy',
   const server = readFileSync(new URL('../src/server.ts', import.meta.url), 'utf8');
   assert.match(server, /getWorkspaceServiceStatus\(workspaceServiceProbes\(\)\)/);
   assert.match(server, /workspaceModulesAvailableForServices\(/);
-  assert.match(server, /mfiPilotEnabled: enabledModules\.includes\('mfi'\)/);
-  assert.match(server, /edirEnabled: enabledModules\.includes\('edir'\)/);
-  assert.match(server, /globalBiEnabled: enabledModules\.includes\('global-bi'\)/);
+  assert.match(server, /mfiPilotEnabled: availableModules\.includes\('mfi'\)/);
+  assert.match(server, /edirEnabled: availableModules\.includes\('edir'\)/);
+  assert.match(server, /accountingEnabled: availableModules\.includes\('accounting'\)/);
+  assert.match(server, /globalBiEnabled: availableModules\.includes\('global-bi'\)/);
 });
 
 test('Admin/Staff portal requires a distinct secure hostname and matches it exactly', () => {

@@ -772,11 +772,12 @@ api.get('/features', h(async (req, res) => {
   const subscriberRole = ['customer', 'property_owner'].includes(req.user!.role);
   const accountingServiceId = subscriberRole ? 'accounting-subscriber' : 'accounting-internal';
   const serviceSnapshot = await getWorkspaceServiceStatus(workspaceServiceProbes());
-  let enabledModules = workspaceModulesAvailableForServices(
+  const availableModules = workspaceModulesAvailableForServices(
     runtimeConfig.enabledModules,
     serviceSnapshot.services,
     { mfiPilotEnabled: runtimeConfig.mfiPilotEnabled, accountingServiceId },
   );
+  let enabledModules = availableModules;
   let platformTenantId: string | null = null;
   if (req.user!.role === 'super_admin' && req.query.platform_tenant_id === undefined
     && !req.user!.adminRoleAllTenants) {
@@ -809,7 +810,6 @@ api.get('/features', h(async (req, res) => {
       ? workspaceModulesForServices(enabledModules, tenant.services)
       : [];
   }
-  const accountingServiceAvailable = enabledModules.includes('accounting');
   let allowedModules = allowedMiniApps(req.user!, enabledModules);
   if (subscriberRole) {
     const subscribed = await withUser(req.user!, async (client) => Boolean((await client.query(
@@ -820,10 +820,10 @@ api.get('/features', h(async (req, res) => {
     if (!subscribed) allowedModules = allowedModules.filter((module) => module !== 'accounting');
   }
   res.json({
-  mfiPilotEnabled: enabledModules.includes('mfi'),
-  edirEnabled: enabledModules.includes('edir'),
-  accountingEnabled: accountingServiceAvailable,
-  globalBiEnabled: enabledModules.includes('global-bi'),
+  mfiPilotEnabled: availableModules.includes('mfi'),
+  edirEnabled: availableModules.includes('edir'),
+  accountingEnabled: availableModules.includes('accounting'),
+  globalBiEnabled: availableModules.includes('global-bi'),
   insuranceBrokerageSandboxEnabled: isInsuranceBrokerageSandboxEnabled(),
   enabledModules,
   allowedModules,
