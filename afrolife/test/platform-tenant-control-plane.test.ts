@@ -247,6 +247,17 @@ test('assigned Super Admin agent offboarding can only suspend that agent entity'
   assert.match(migration, /RAISE EXCEPTION 'Super Admins may only link an entity to an assigned platform tenant'/);
 });
 
+test('agent offboarding suspension guard rejects unrelated entity changes', async () => {
+  const migration = await readFile(
+    new URL('../migrations/168_scoped_agent_business_tenant_offboarding.sql', import.meta.url),
+    'utf8',
+  );
+  assert.match(migration, /NEW\.id IS NOT DISTINCT FROM OLD\.id/);
+  assert.match(migration, /NEW\.config_version IS NOT DISTINCT FROM OLD\.config_version/);
+  assert.match(migration, /owner\.active=false[\s\S]*owner\.role='master_agent' AND NEW\.tenant_type='agent_network'/);
+  assert.match(migration, /NEW\.status IS DISTINCT FROM OLD\.status AND NOT lifecycle_suspension/);
+});
+
 test('tenant user migration safely replaces the existing tenant event policy', async () => {
   const migration = await readFile(
     new URL('../migrations/151_platform_tenant_user_entity_scope.sql', import.meta.url),
