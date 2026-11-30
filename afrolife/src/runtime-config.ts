@@ -157,6 +157,35 @@ export function workspaceModulesForServices(
   return enabledModules.filter((module) => services.has(WORKSPACE_MODULE_SERVICES[module]));
 }
 
+const WORKSPACE_MODULE_STATUS_SERVICES: Partial<Record<WorkspaceModule, string>> = Object.freeze({
+  workers: 'workforce-management',
+  requests: 'staffing',
+  properties: 'property-management',
+  rent: 'property-management',
+  mfi: 'mfi',
+  accounting: 'accounting',
+  edir: 'edir',
+  insurance: 'insurance',
+  'global-bi': 'global-bi',
+});
+
+export function workspaceModulesAvailableForServices(
+  enabledModules: readonly WorkspaceModule[],
+  services: readonly { id: string; status: string }[],
+  options: { mfiPilotEnabled: boolean; accountingServiceId: string },
+): WorkspaceModule[] {
+  const statuses = new Map(services.map(({ id, status }) => [id, status]));
+  return enabledModules.filter((module) => {
+    if (module === 'mfi' && !options.mfiPilotEnabled) return false;
+    const serviceId = module === 'accounting'
+      ? options.accountingServiceId
+      : WORKSPACE_MODULE_STATUS_SERVICES[module];
+    if (!serviceId) return true;
+    const status = statuses.get(serviceId);
+    return status === 'available' || status === 'integrated';
+  });
+}
+
 const isPlaceholder = (value: string) => /^(replace|change|example|your[_-])/i.test(value);
 
 export function enabledWorkspaceModules(env: Environment): WorkspaceModule[] {

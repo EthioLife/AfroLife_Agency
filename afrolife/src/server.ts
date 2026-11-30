@@ -7,7 +7,12 @@ import type { PoolClient } from 'pg';
 import helmet from 'helmet';
 import { z } from 'zod';
 import { pool, withUser, authenticate, requireRole, HttpError, JWT_SECRET, assertRuntimeDatabaseSafety } from './core.js';
-import { isAdminPortalRequest, loadRuntimeConfig, workspaceModulesForServices } from './runtime-config.js';
+import {
+  isAdminPortalRequest,
+  loadRuntimeConfig,
+  workspaceModulesAvailableForServices,
+  workspaceModulesForServices,
+} from './runtime-config.js';
 import { apiMetricsMiddleware, checkWorkspaceServices, createWorkspaceServiceStatusCache, flushApiMetrics, readPersistedApiMetrics, startApiMetricsPersistence, type ServiceProbe } from './workspace-status.js';
 import { createApiRateLimiter } from './rate-limit-store.js';
 import { audit } from './domain.js';
@@ -59,7 +64,13 @@ const workspaceServiceProbes = (): ServiceProbe[] => [
   { id: 'accounting-subscriber', name: 'Subscriber Accounting & Finance', enabled: Boolean(process.env.ACCOUNTING_SUBSCRIBER_SERVICE_URL), url: process.env.ACCOUNTING_SUBSCRIBER_SERVICE_URL, withoutUrl: 'disabled' },
   { id: 'global-bi', name: 'Global BI', enabled: Boolean(process.env.GLOBAL_BI_SERVICE_URL), url: process.env.GLOBAL_BI_SERVICE_URL, withoutUrl: 'disabled' },
   { id: 'insurance', name: 'Insurance ledger', enabled: Boolean(process.env.INSURANCE_SERVICE_URL), url: process.env.INSURANCE_SERVICE_URL, withoutUrl: runtimeConfig.isProduction ? 'disabled' : 'integrated' },
-  { id: 'mfi', name: 'SACCO / MFI', enabled: runtimeConfig.mfiPilotEnabled, url: process.env.MFI_SERVICE_URL, withoutUrl: 'disabled' },
+  {
+    id: 'mfi',
+    name: 'SACCO / MFI',
+    enabled: runtimeConfig.mfiPilotEnabled,
+    url: process.env.MFI_SERVICE_URL,
+    withoutUrl: runtimeConfig.isProduction ? 'disabled' : 'integrated',
+  },
 ];
 const migrationDirectory = new URL('../migrations/', import.meta.url);
 const expectedMigrations = readdirSync(migrationDirectory)
@@ -758,7 +769,14 @@ api.use((req, _res, next) => {
 api.use('/subscriptions', subscriptionRouter);
 api.use('/leads', requirePlatformTenantService('agency'));
 api.get('/features', h(async (req, res) => {
-  let enabledModules = runtimeConfig.enabledModules;
+  const subscriberRole = ['customer', 'property_owner'].includes(req.user!.role);
+  const accountingServiceId = subscriberRole ? 'accounting-subscriber' : 'accounting-internal';
+  const serviceSnapshot = await getWorkspaceServiceStatus(workspaceServiceProbes());
+  let enabledModules = workspaceModulesAvailableForServices(
+    runtimeConfig.enabledModules,
+    serviceSnapshot.services,
+    { mfiPilotEnabled: runtimeConfig.mfiPilotEnabled, accountingServiceId },
+  );
   let platformTenantId: string | null = null;
   if (req.user!.role === 'super_admin' && req.query.platform_tenant_id === undefined
     && !req.user!.adminRoleAllTenants) {
@@ -791,13 +809,8 @@ api.get('/features', h(async (req, res) => {
       ? workspaceModulesForServices(enabledModules, tenant.services)
       : [];
   }
-  const subscriberRole = ['customer','property_owner'].includes(req.user!.role);
-  const accountingServiceAvailable = subscriberRole
-    ? Boolean(process.env.ACCOUNTING_SUBSCRIBER_SERVICE_URL)
-    : Boolean(process.env.ACCOUNTING_SERVICE_URL);
-  let allowedModules = allowedMiniApps(req.user!, enabledModules.filter((module) =>
-    (module !== 'global-bi' || Boolean(process.env.GLOBAL_BI_SERVICE_URL))
-    && (module !== 'accounting' || accountingServiceAvailable)));
+  const accountingServiceAvailable = enabledModules.includes('accounting');
+  let allowedModules = allowedMiniApps(req.user!, enabledModules);
   if (subscriberRole) {
     const subscribed = await withUser(req.user!, async (client) => Boolean((await client.query(
       `SELECT 1 FROM platform_service_subscriptions
@@ -807,10 +820,10 @@ api.get('/features', h(async (req, res) => {
     if (!subscribed) allowedModules = allowedModules.filter((module) => module !== 'accounting');
   }
   res.json({
-  mfiPilotEnabled: runtimeConfig.mfiPilotEnabled,
-  edirEnabled: Boolean(process.env.EDIR_SERVICE_URL),
+  mfiPilotEnabled: enabledModules.includes('mfi'),
+  edirEnabled: enabledModules.includes('edir'),
   accountingEnabled: accountingServiceAvailable,
-  globalBiEnabled: Boolean(process.env.GLOBAL_BI_SERVICE_URL),
+  globalBiEnabled: enabledModules.includes('global-bi'),
   insuranceBrokerageSandboxEnabled: isInsuranceBrokerageSandboxEnabled(),
   enabledModules,
   allowedModules,

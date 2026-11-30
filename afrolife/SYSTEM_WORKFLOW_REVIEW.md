@@ -301,6 +301,12 @@ different deployment target.
 
 ## Process-level findings
 
+- The `/features` response now filters workspace modules against the cached
+  health status of their backing services. The MFI module additionally requires
+  the pilot gate, and Accounting discovery uses the internal or subscriber
+  service according to the signed-in role. This is navigation/discovery only;
+  route authorization, tenant scope, and database RLS remain mandatory. A
+  failing or disabled dependency is hidden rather than advertised as usable.
 - Money posting is represented by append-only journal events; corrections use a
   reversal event and require a different actor for SACCO reversals. Ledger entries
   are balanced by database constraints at commit.
