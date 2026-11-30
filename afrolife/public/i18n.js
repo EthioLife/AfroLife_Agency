@@ -5575,6 +5575,100 @@ for (const [message, translations] of Object.entries(authRefreshTranslations)) {
   catalogs.en[message] = message;
   for (const [locale, translation] of Object.entries(translations)) catalogs[locale][message] = translation;
 }
+const agentLifecycleTranslations = {
+  'Select an assigned active platform tenant above before creating Master or Direct Agent accounts.': {
+    am: 'የMaster ወይም Direct Agent መለያ ከመፍጠርዎ በፊት ከላይ የተመደበ ንቁ የመድረክ ተከራይ ይምረጡ።',
+    om: 'Herrega Master yookaan Direct Agent uumuu keessaniin dura tenant platformii isinitti ramadame kan hojii irra jiru armaan olitti filadhaa.',
+    ti: 'ቅድሚ Master ወይ Direct Agent ሕሳብ ምፍጣርኩም ኣብ ላዕሊ ዝተመደበ ንጡፍ ተናኻኒ መድረኽ ምረጹ።',
+    so: 'Dooro kirayste madal oo firfircoon oo laguu qoondeeyey ka hor intaadan samayn akoonnada Master ama Direct Agent.',
+    ar: 'اختر مستأجراً نشطاً للمنصة ومخصصاً لك أعلاه قبل إنشاء حسابات الوكيل الرئيسي أو الوكيل المباشر.',
+    sw: 'Chagua mpangaji wa mfumo aliye hai uliyopangiwa hapo juu kabla ya kuunda akaunti za Master Agent au Direct Agent.',
+  },
+  'Master Agent & Direct Agent onboarding': {
+    am: 'የMaster Agent እና Direct Agent ምዝገባ',
+    om: 'Galmeessa Master Agent fi Direct Agent',
+    ti: 'ምዝገባ Master Agentን Direct Agentን',
+    so: 'Diiwaangelinta Master Agent iyo Direct Agent',
+    ar: 'تسجيل الوكيل الرئيسي والوكيل المباشر',
+    sw: 'Usajili wa Master Agent na Direct Agent',
+  },
+  'Create agents within {{tenant}}. Master Agent accounts lead a territory; Direct Agents (Field Agents) must report to an active Master Agent in the same territory. Accounts require KYC review and independent activation.': {
+    am: 'በ{{tenant}} ውስጥ ወኪሎችን ይፍጠሩ። የMaster Agent መለያዎች ክልልን ይመራሉ፤ Direct Agents (Field Agents) በተመሳሳይ ክልል ላለ ንቁ Master Agent ሪፖርት ማድረግ አለባቸው። መለያዎች የKYC ግምገማና በተለየ ሰው ማግበር ይፈልጋሉ።',
+    om: '{{tenant}} keessatti bakka bu’oota uumaa. Herrega Master Agent naannoo hooggana; Direct Agents (Field Agents) naannoo walfakkaataa keessatti Master Agent hojii irra jiruuf gabaasuu qabu. Herregoonni gamaaggama KYC fi nama biraatiin hojii irra oolchuu barbaadu.',
+    ti: 'ኣብ {{tenant}} ወከልቲ ፍጠሩ። ሕሳባት Master Agent ክልል ይመርሑ፤ Direct Agents (Field Agents) ኣብ ተመሳሳሊ ክልል ንዘሎ ንጡፍ Master Agent ጸብጻብ ክህቡ ኣለዎም። ሕሳባት ግምገማ KYCን ብኻልእ ሰብ ምንቅስቓስን የድልዮም።',
+    so: 'Ku samee wakiillo gudaha {{tenant}}. Akoonnada Master Agent waxay hoggaamiyaan deegaan; Direct Agents (Field Agents) waa inay u warbixiyaan Master Agent firfircoon oo isla deegaanka ah. Akoonnadu waxay u baahan yihiin dib-u-eegis KYC iyo hawlgelin madax-bannaan.',
+    ar: 'أنشئ وكلاء ضمن {{tenant}}. تقود حسابات الوكيل الرئيسي منطقة؛ ويجب على الوكلاء المباشرين (وكلاء الميدان) رفع التقارير إلى وكيل رئيسي نشط في المنطقة نفسها. تتطلب الحسابات مراجعة KYC وتفعيلًا مستقلاً.',
+    sw: 'Unda mawakala ndani ya {{tenant}}. Akaunti za Master Agent huongoza eneo; Direct Agents (Field Agents) lazima waripoti kwa Master Agent aliye hai katika eneo hilo hilo. Akaunti zinahitaji ukaguzi wa KYC na uanzishaji huru.',
+  },
+  'Select an assigned active platform tenant in Assigned business entities before creating agents.': {
+    am: 'ወኪሎችን ከመፍጠርዎ በፊት በተመደቡ የንግድ አካላት ውስጥ የተመደበ ንቁ የመድረክ ተከራይ ይምረጡ።',
+    om: 'Bakka bu’oota uumuu keessaniin dura Entitoota Daldalaa Ramadaman keessatti tenant platformii isinitti ramadame kan hojii irra jiru filadhaa.',
+    ti: 'ወከልቲ ቅድሚ ምፍጣርኩም ኣብ Assigned business entities ዝተመደበ ንጡፍ ተናኻኒ መድረኽ ምረጹ።',
+    so: 'Ka dooro kirayste madal oo firfircoon qaybta Assigned business entities ka hor intaadan samayn wakiillo.',
+    ar: 'اختر مستأجراً نشطاً للمنصة ومخصصاً لك ضمن الكيانات التجارية المخصصة قبل إنشاء الوكلاء.',
+    sw: 'Chagua mpangaji wa mfumo aliye hai uliyopangiwa katika Assigned business entities kabla ya kuunda mawakala.',
+  },
+  'Master Agent template': {
+    am: 'Qaabka Master Agent',
+    om: 'Unka Master Agent',
+    ti: 'ቅጥዒ Master Agent',
+    so: 'Qaabka Master Agent',
+    ar: 'قالب الوكيل الرئيسي',
+    sw: 'Kiolezo cha Master Agent',
+  },
+  'Direct Agent (Field Agent) template': {
+    am: 'ቀጥተኛ ወኪል (የመስክ ወኪል) ቅጥዒ',
+    om: 'Unka Direct Agent (Field Agent)',
+    ti: 'ቅጥዒ Direct Agent (Field Agent)',
+    so: 'Qaabka Direct Agent (Field Agent)',
+    ar: 'قالب الوكيل المباشر (وكيل ميداني)',
+    sw: 'Kiolezo cha Direct Agent (Field Agent)',
+  },
+  'Agent onboarding template': {
+    am: 'የወኪል ምዝገባ ቅጥዒ',
+    om: 'Unka galmee bakka bu’aa',
+    ti: 'ቅጥዒ ምዝገባ ወኪል',
+    so: 'Qaabka diiwaangelinta wakiilka',
+    ar: 'قالب تسجيل الوكيل',
+    sw: 'Kiolezo cha usajili wa wakala',
+  },
+  'Create agent account': {
+    am: 'የወኪል መለያ ፍጠር',
+    om: 'Herrega bakka bu’aa uumi',
+    ti: 'ሕሳብ ወኪል ፍጠር',
+    so: 'Samee akoon wakiil',
+    ar: 'إنشاء حساب وكيل',
+    sw: 'Unda akaunti ya wakala',
+  },
+  'Open agent onboarding & account maintenance': {
+    am: 'የወኪል ምዝገባና የመለያ ጥገና ክፈት',
+    om: 'Galmee bakka bu’aa fi suphaa herregaa bani',
+    ti: 'ምዝገባ ወኪልን ጽገና ሕሳብን ክፈት',
+    so: 'Fur diiwaangelinta wakiilka iyo dayactirka akoonka',
+    ar: 'افتح تسجيل الوكلاء وصيانة الحسابات',
+    sw: 'Fungua usajili wa mawakala na matengenezo ya akaunti',
+  },
+  'Offboard agent': {
+    am: 'ወኪልን ከሥራ አስወግድ',
+    om: 'Bakka bu’aa hojii irraa baas',
+    ti: 'ወኪል ካብ ስራሕ ኣውጽእ',
+    so: 'Ka saar wakiilka shaqada',
+    ar: 'إنهاء تكليف الوكيل',
+    sw: 'Msimamishe wakala',
+  },
+  'Record the reason for offboarding this agent (at least 10 characters).': {
+    am: 'ይህን ወኪል ከሥራ የሚያስወግዱበትን ምክንያት ይመዝግቡ (ቢያንስ 10 ቁምፊዎች)።',
+    om: 'Sababa bakka bu’aa kana hojii irraa baasuu keessanii galmeessaa (yoo xiqqaate qubee 10).',
+    ti: 'ምኽንያት እዚ ወኪል ካብ ስራሕ እተውጽእሉ መዝግቡ (ብውሑዱ 10 ቁምፊታት)።',
+    so: 'Qor sababta aad wakiilkan shaqada uga saarayso (ugu yaraan 10 xaraf).',
+    ar: 'سجّل سبب إنهاء تكليف هذا الوكيل (10 أحرف على الأقل).',
+    sw: 'Rekodi sababu ya kumsimamisha wakala huyu (angalau herufi 10).',
+  },
+};
+for (const [message, translations] of Object.entries(agentLifecycleTranslations)) {
+  catalogs.en[message] = message;
+  for (const [locale, translation] of Object.entries(translations)) catalogs[locale][message] = translation;
+}
 const propertyArcRows = [
   ['Property change requests', 'የንብረት ለውጥ ጥያቄዎች', 'Gaaffii jijjiirama qabeenyaa', 'ሕቶታት ለውጢ ንብረት', 'Codsiyada isbeddelka hantida', 'طلبات تغييرات العقار', 'Maombi ya mabadiliko ya mali'],
   ['Submit and review property change proposals with a tenant-scoped decision and inspection history.', 'በተከራይ የተገደበ ውሳኔና የምርመራ ታሪክ ያላቸውን የንብረት ለውጥ ሀሳቦች ያስገቡና ይገምግሙ።', 'Yaada jijjiirama qabeenyaa murtii tenant daangeffameefi seenaa sakatta’iinsa qabu galchaa, gamaaggamaa.', 'Yaadota liyyii qabeenyaa murtii daangaa tenantii fi seenaa sakatta’insaa qaban galchaa, gamaaggamaa.', 'Gudbi oo dib u eeg soo jeedimaha isbeddelka hantida oo leh go’aan ku kooban tenant-ka iyo taariikhda kormeerka.', 'قدّم وراجع مقترحات تغييرات العقار بقرار محصور بالمستأجر وسجل للتفتيش.', 'Wasilisha na kagua mapendekezo ya mabadiliko ya mali kwa uamuzi unaohusu mpangaji na historia ya ukaguzi.'],

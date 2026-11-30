@@ -285,7 +285,7 @@ test('Global Admin promotions require distinct active MFA-enabled Super Admins',
   assert.match(app, /if \(state\.user\.role === 'super_admin'\) wrap\.append\(renderGlobalAdminPromotions\(\)\)/);
 });
 
-test('a Super Admin may activate a different Super Admin but not other roles', async () => {
+test('Super Admin activation is limited to different Super Admins and assigned tenant agents', async () => {
   const routes = adminRouter.stack.flatMap((layer) => layer.route ? [{
     path: layer.route.path,
     methods: layer.route.methods,
@@ -294,8 +294,11 @@ test('a Super Admin may activate a different Super Admin but not other roles', a
   const route = routes.find((entry) => entry.path === '/users/:id/activate' && entry.methods.post);
   assert.ok(route, 'missing account activation route');
   const source = await readFile(new URL('../src/admin.ts', import.meta.url), 'utf8');
-  assert.match(source, /req\.user!\.role === 'super_admin' && target\.role !== 'super_admin'/);
+  assert.match(source, /role='super_admin'[\s\S]*role IN \('master_agent','field_agent'\)[\s\S]*member\.tenant_id=\$3/);
+  assert.match(source, /const tenantAgentActivation = req\.user!\.role === 'super_admin'[\s\S]*AGENT_ROLES\.includes\(target\.role\)/);
+  assert.match(source, /if \(target\.role === 'global_admin' && req\.user!\.role !== 'global_admin'\)/);
   assert.match(source, /target\.created_by === req\.user!\.id/);
+  assert.match(source, /requirePlatformTenantServiceEntitlement\(c, req\.user!\.platformTenantId!, requiredService\)/);
   assert.match(source, /if \(target\.active\) throw new HttpError\(409, 'Account is already active'\)/);
 
   for (const role of ['global_admin', 'super_admin']) {
@@ -308,6 +311,12 @@ test('a Super Admin may activate a different Super Admin but not other roles', a
     route.middleware[0]({ user: { role } }, {}, (error?: unknown) => { denied = error; });
     assert.equal((denied as { status?: number })?.status, 403, `${role} must be denied`);
   }
+});
+
+test('tenant-scoped agent role changes bind tenant parameters without gaps', async () => {
+  const source = await readFile(new URL('../src/admin.ts', import.meta.url), 'utf8');
+  assert.match(source, /member\.tenant_id=\$3 AND member\.user_id=users\.id[\s\S]*\[userId, req\.user!\.role, req\.user!\.platformTenantId \?\? null\]/);
+  assert.match(source, /member\.tenant_id=\$5 AND member\.user_id=u\.id[\s\S]*\[body\.parent_agent_id, userId, territoryId, req\.user!\.role, req\.user!\.platformTenantId \?\? null\]/);
 });
 
 test('role activity catalog grants default access and respects explicit overrides', () => {

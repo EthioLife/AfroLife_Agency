@@ -2783,10 +2783,10 @@ adminRouter.patch('/users/:id/role', requireRole('global_admin', 'super_admin'),
          $2::text='global_admin'
          OR ($2::text='super_admin' AND role IN ('master_agent','field_agent') AND EXISTS (
            SELECT 1 FROM platform_tenant_users member
-           WHERE member.tenant_id=$4 AND member.user_id=users.id AND member.status='active'
+           WHERE member.tenant_id=$3 AND member.user_id=users.id AND member.status='active'
          ))
        ) FOR UPDATE`,
-       [userId, req.user!.role, req.user!.id, req.user!.platformTenantId ?? null],
+       [userId, req.user!.role, req.user!.platformTenantId ?? null],
     )).rows[0];
     if (!target) throw new HttpError(404, 'User not found.');
     if (req.user!.role === 'super_admin' && !AGENT_ROLES.includes(body.role)) {
@@ -2823,9 +2823,9 @@ adminRouter.patch('/users/:id/role', requireRole('global_admin', 'super_admin'),
              AND u.active=true AND a.territory_id=$3
              AND ($4::text<>'super_admin' OR EXISTS (
                SELECT 1 FROM platform_tenant_users member
-               WHERE member.tenant_id=$6 AND member.user_id=u.id AND member.status='active'
+               WHERE member.tenant_id=$5 AND member.user_id=u.id AND member.status='active'
              )) FOR SHARE`,
-          [body.parent_agent_id, userId, territoryId, req.user!.role, req.user!.id, req.user!.platformTenantId ?? null],
+          [body.parent_agent_id, userId, territoryId, req.user!.role, req.user!.platformTenantId ?? null],
         )).rows[0];
         if (!parent) throw new HttpError(422, 'Choose an active Master Agent in the same territory.');
         parentAgentId = parent.id;

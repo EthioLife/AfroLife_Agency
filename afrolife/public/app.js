@@ -7838,7 +7838,9 @@ function renderAdmin() {
         onboarding.append(
           node('h3', 'Master Agent & Direct Agent onboarding'),
           node('p', selectedTenant
-            ? `Create agents within ${selectedTenant.display_name}. Master Agent accounts lead a territory; Direct Agents (Field Agents) must report to an active Master Agent in the same territory. Accounts require KYC review and independent activation.`
+            ? t('Create agents within {{tenant}}. Master Agent accounts lead a territory; Direct Agents (Field Agents) must report to an active Master Agent in the same territory. Accounts require KYC review and independent activation.', {
+              tenant: selectedTenant.display_name,
+            })
             : 'Select an assigned active platform tenant in Assigned business entities before creating agents.'),
           form,
         );
