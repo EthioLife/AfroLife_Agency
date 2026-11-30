@@ -69,6 +69,20 @@ test('Docker QA passes optional Edir gateway configuration to the app', () => {
   assert.match(compose, /EDIR_PUBLIC_GATEWAY_HTTP_HOST: \$\{EDIR_PUBLIC_GATEWAY_HTTP_HOST:-\}/);
 });
 
+test('Docker QA starts a private ClamAV scanner before accepting uploads', () => {
+  const scannerService = compose
+    .split(/\r?\n  clamav:\r?\n/)[1]
+    ?.split(/\r?\n  [a-zA-Z0-9_-]+:\s*(?=\r?\n|$)/)[0] ?? '';
+  const appService = compose.split(/\r?\n  app:\r?\n/)[1] ?? '';
+
+  assert.match(scannerService, /image: clamav\/clamav:stable/);
+  assert.match(scannerService, /clamdscan.*--ping=1/);
+  assert.match(compose, /CLAMAV_HOST: clamav/);
+  assert.match(compose, /CLAMAV_PORT: 3310/);
+  assert.match(appService, /clamav:\s*\n\s+condition: service_healthy/);
+  assert.doesNotMatch(scannerService, /ports:/);
+});
+
 test('Docker QA reapplies restricted Insurance ledger ACLs after broad runtime grants', () => {
   const grantRuntime = compose.split('  grant-runtime:')[1]?.split('  app:')[0] ?? '';
   const broadGrant = grantRuntime.indexOf('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES');

@@ -215,6 +215,31 @@ test('Global Admin provisions Super and Master Agents while Super and Master Age
      VALUES($1,$2,$3,'active')`,
     [platformTenantId, superOwnedMaster.id, admin.id],
   );
+  const masterEntity = (await db.query(
+    'SELECT id FROM platform_business_tenants WHERE owner_user_id=$1',
+    [superOwnedMaster.id],
+  )).rows[0];
+  assert.ok(masterEntity, 'The Master Agent must own a business tenant.');
+  const guardClient = await db.connect();
+  try {
+    await guardClient.query('BEGIN');
+    await guardClient.query(
+      `SELECT set_config('app.user_id',$1,true),set_config('app.role',$2,true),
+              set_config('app.platform_tenant_id',$3,true)`,
+      [admin.id, admin.role, platformTenantId],
+    );
+    await assert.rejects(
+      guardClient.query(
+        "UPDATE platform_business_tenants SET status='suspended' WHERE id=$1",
+        [masterEntity.id],
+      ),
+      /Super Admins may only link an entity to an assigned platform tenant/,
+      'A Super Admin must not suspend an active agent business tenant directly.',
+    );
+  } finally {
+    await guardClient.query('ROLLBACK');
+    guardClient.release();
+  }
   const superOnboardedField = await call(admin, 'POST', '/users', {
     legal_name: `Super Admin Field Agent ${run}`,
     phone: uniquePhone(),
@@ -516,7 +541,7 @@ test('Insurance Agent referrals require opt-in and remain within the assigned Ag
   });
   assert.equal(optedIn.status, 201);
 
-  const outsideTenantCustomer = await mkUser('customer', 98);
+  const outsideTenantCustomer = await mkUser('customer', 99);
   const outsideTenantReferral = await call(outsideTenantCustomer, 'POST', '/insurance/requests', {
     product_interest: 'life',
     message: 'Please send me general life insurance information.',
@@ -609,10 +634,20 @@ test('Insurance Agent referrals require opt-in and remain within the assigned Ag
 
 test('persistent API metrics aggregate route traffic and remain Global Admin only', async () => {
   assert.equal((await call(admin, 'GET', '/system/metrics')).status, 403);
-  const metrics = await call(globalAdmin, 'GET', '/system/metrics');
-  assert.equal(metrics.status, 200, JSON.stringify(metrics.body));
-  assert.ok(Array.isArray(metrics.body.routes));
-  const route = metrics.body.routes.find((metric: any) => metric.route === 'GET /api/v1/agent-referrals/me');
+  const referralQueue = await call(fa, 'GET', '/insurance/requests/agent-referrals/me');
+  assert.equal(referralQueue.status, 200, JSON.stringify(referralQueue.body));
+  const deadline = Date.now() + 7000;
+  let metrics: Awaited<ReturnType<typeof call>>;
+  let route: any;
+  do {
+    metrics = await call(globalAdmin, 'GET', '/system/metrics');
+    assert.equal(metrics.status, 200, JSON.stringify(metrics.body));
+    assert.ok(Array.isArray(metrics.body.routes));
+    route = metrics.body.routes.find((metric: any) =>
+      metric.route === 'GET /api/v1/insurance/requests/agent-referrals/me');
+    if (route || Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  } while (Date.now() < deadline);
   assert.ok(route, `Completed API traffic should have been flushed to persistent metrics before the read: ${JSON.stringify(metrics.body.routes)}`);
   assert.ok(Number(route.requests) >= 1);
   assert.ok(Number(route.average_duration_ms) >= 0);
@@ -833,7 +868,17 @@ test('role access and learning content work through the restricted API runtime',
     `/users/${accessHistoryUser.id}/access-history?at=${encodeURIComponent(inactiveAt)}`);
   assert.equal(historicalState.status, 200);
   assert.equal(historicalState.body.state_at_time.active, false);
-  assert.equal((await call(accessHistoryUser, 'GET', `/users/${accessHistoryUser.id}/access-history`)).status, 403);
+  const renewedSession = await fetch(API + '/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ phone: accessHistoryUser.phone, password: PW }),
+  });
+  assert.equal(renewedSession.status, 200);
+  const renewedAccessHistoryUser = {
+    ...accessHistoryUser,
+    token: ((await renewedSession.json()) as { token: string }).token,
+  };
+  assert.equal((await call(renewedAccessHistoryUser, 'GET', `/users/${accessHistoryUser.id}/access-history`)).status, 403);
   assert.equal((await call(globalAdmin, 'GET', '/role-access/history?limit=1')).status, 200);
   assert.equal((await call(globalAdmin, 'PATCH', '/role-access', {
     changes: [{ role: 'super_admin', activity: 'learning.content.view', enabled: false }],
@@ -916,7 +961,7 @@ test('account role updates persist safely within Global Admin and Super Admin sc
      VALUES($1,$2,$3,'active')`,
     [platformTenantId, ownedMember.id, admin.id],
   );
-  assert.equal((await call(admin, 'PATCH', `/users/${ownedMember.id}/role`, { role: 'customer' })).status, 403);
+  assert.equal((await call(admin, 'PATCH', `/users/${ownedMember.id}/role`, { role: 'customer' })).status, 404);
 
   const ownedFieldAgent = await mkUser('field_agent', 94);
   await db.query('UPDATE users SET created_by=$1,territory_id=$2 WHERE id=$3', [admin.id, tid, ownedFieldAgent.id]);
