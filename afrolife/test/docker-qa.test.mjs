@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const compose = readFileSync(new URL('../compose.qa.yaml', import.meta.url), 'utf8');
+const migrateService = compose
+  .split(/\r?\n  migrate:\r?\n/)[1]
+  ?.split(/\r?\n  [a-zA-Z0-9_-]+:\s*(?=\r?\n|$)/)[0] ?? '';
 const accountingService = compose
   .split(/\r?\n  accounting:\r?\n/)[1]
   ?.split(/\r?\n  [a-zA-Z0-9_-]+:\s*(?=\r?\n|$)/)[0] ?? '';
@@ -10,6 +13,7 @@ const initSql = readFileSync(new URL('../docker/qa-init.sql', import.meta.url), 
 const dockerfile = readFileSync(new URL('../Dockerfile', import.meta.url), 'utf8');
 const accountingDockerfile = readFileSync(new URL('../services/accounting/Dockerfile', import.meta.url), 'utf8');
 const apiServer = readFileSync(new URL('../src/server.ts', import.meta.url), 'utf8');
+const financeE2e = readFileSync(new URL('../scripts/run-local-finance-e2e.mjs', import.meta.url), 'utf8');
 const dockerIgnore = readFileSync(new URL('../.dockerignore', import.meta.url), 'utf8');
 const gitIgnore = readFileSync(new URL('../.gitignore', import.meta.url), 'utf8');
 const seedUsers = readFileSync(new URL('../scripts/seed-local-test-users.ts', import.meta.url), 'utf8');
@@ -60,6 +64,18 @@ test('Docker QA migrations run as database owner and the app uses a restricted r
   assert.match(initSql, /CREATE ROLE afrolife_app LOGIN PASSWORD .*NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS/s);
   assert.match(compose, /MIGRATION_DATABASE_URL: postgres:\/\/postgres:/);
   assert.match(compose, /DATABASE_URL: postgres:\/\/afrolife_app:/);
+  assert.match(migrateService, /AFROLIFE_SEED_ADMIN_BEFORE_PROPERTY_TENANT_MIGRATION: "1"/);
+  assert.match(migrateService, /SEED_ADMIN_NAME: \$\{AFROLIFE_QA_BOOTSTRAP_ADMIN_NAME:/);
+  assert.match(migrateService, /SEED_ADMIN_PHONE: \$\{AFROLIFE_QA_BOOTSTRAP_ADMIN_PHONE:/);
+  assert.match(migrateService, /SEED_ADMIN_PASSWORD: \$\{AFROLIFE_QA_BOOTSTRAP_ADMIN_PASSWORD:/);
+  assert.match(qaScript, /AFROLIFE_QA_BOOTSTRAP_ADMIN_PASSWORD/);
+  assert.match(qaScript, /url\.Port = \$databaseHttpPort/);
+  assert.match(qaScript, /'AFROLIFE_DOCKER_QA=1'/);
+  assert.match(financeE2e, /override: Boolean\(configuredEnvPath\)/);
+  assert.match(financeE2e, /AFROLIFE_DOCKER_QA === '1'[\s\S]*?adminUrl\.port === String\(dockerQaPort\)/);
+  assert.match(financeE2e, /AFROLIFE_FINANCE_E2E_PORT: dockerQaTarget[\s\S]*?String\(dockerQaPort\)/);
+  assert.match(financeE2e, /AFROLIFE_TEST_POSTGRES_CONTAINER: dockerQaTarget \|\| temporaryContainerTarget/);
+  assert.match(financeE2e, /AFROLIFE_DOCKER_QA: ''/);
   assert.match(compose, /condition: service_completed_successfully/);
 });
 

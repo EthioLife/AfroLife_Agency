@@ -102,6 +102,9 @@ isolated PostgreSQL database on loopback port 5433, applies migrations, grants
 the restricted runtime role, starts a private ClamAV scanner for uploaded
 files, and serves the app at `http://localhost:3010`. The app waits for the
 scanner to become healthy; uploads remain unavailable if scanning cannot run.
+The first migration creates a local-only bootstrap Super Admin when needed;
+its random password is kept in the Git-ignored `.env.docker` and must be changed
+at first sign-in.
 Database and private uploads use Docker-managed named volumes; host `data/`
 and any prior local database are not deleted or mounted. Locally generated
 secrets are kept in the Git-ignored `.env.docker`. Run

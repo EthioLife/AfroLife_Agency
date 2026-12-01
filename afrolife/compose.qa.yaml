@@ -28,6 +28,10 @@ services:
     environment:
       DATABASE_URL: postgres://afrolife_app:${AFROLIFE_DB_APP_PASSWORD}@db:5432/afrolife
       MIGRATION_DATABASE_URL: postgres://postgres:${AFROLIFE_DB_ADMIN_PASSWORD}@db:5432/afrolife
+      AFROLIFE_SEED_ADMIN_BEFORE_PROPERTY_TENANT_MIGRATION: "1"
+      SEED_ADMIN_NAME: ${AFROLIFE_QA_BOOTSTRAP_ADMIN_NAME:?Run npm run qa:docker:up to create .env.docker}
+      SEED_ADMIN_PHONE: ${AFROLIFE_QA_BOOTSTRAP_ADMIN_PHONE:?Run npm run qa:docker:up to create .env.docker}
+      SEED_ADMIN_PASSWORD: ${AFROLIFE_QA_BOOTSTRAP_ADMIN_PASSWORD:?Run npm run qa:docker:up to create .env.docker}
     command: ["node", "dist/src/migrate.js"]
     depends_on:
       db:

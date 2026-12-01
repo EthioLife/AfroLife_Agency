@@ -4,11 +4,13 @@ export const EDIR_APPLICATION_DOCUMENTS = Object.freeze([
 ]);
 
 const RETIRED_NATIVE_API_ORIGIN = 'https://integrating-devices-executive-springs.trycloudflare.com';
-export const DEFAULT_NATIVE_API_ORIGIN = '';
+export const DEFAULT_NATIVE_API_ORIGIN = 'https://afrolife-agency.app.aletcloud.com';
 
 export function nativeApiOrigin(savedOrigin) {
-  const origin = savedOrigin?.trim() ?? DEFAULT_NATIVE_API_ORIGIN;
-  return origin === RETIRED_NATIVE_API_ORIGIN ? DEFAULT_NATIVE_API_ORIGIN : origin;
+  const origin = savedOrigin?.trim();
+  return !origin || origin === RETIRED_NATIVE_API_ORIGIN
+    ? DEFAULT_NATIVE_API_ORIGIN
+    : origin;
 }
 
 export function signupRequiredDocuments(signupOptions, accountType) {
