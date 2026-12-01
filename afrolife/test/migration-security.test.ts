@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { assessMigrationReadiness, assertMigrationChecksum, migrationChecksum } from '../src/migration-checksums.js';
 
@@ -73,6 +74,10 @@ const coreMigrator = readFileSync(new URL('../src/migrate.ts', import.meta.url),
 const aletcloudBootstrap = readFileSync(new URL('../src/aletcloud-bootstrap.ts', import.meta.url), 'utf8');
 const aletcloudMigrationEnvironment = readFileSync(new URL('../src/aletcloud-migration-environment.ts', import.meta.url), 'utf8');
 const accountingMigrator = readFileSync(new URL('../services/accounting/migrate.ts', import.meta.url), 'utf8');
+const accountingTransactionControls = readFileSync(
+  new URL('../services/accounting/004_accounting_transaction_controls.sql', import.meta.url),
+  'utf8',
+);
 
 test('migration runners persist and enforce immutable SQL checksums', () => {
   const checksum = migrationChecksum('SELECT 1;');
@@ -80,6 +85,32 @@ test('migration runners persist and enforce immutable SQL checksums', () => {
   assert.equal(
     migrationChecksum('ALTER TABLE users\r\n  ADD COLUMN mfa_last_step bigint NOT NULL DEFAULT -1;\r\n'),
     migrationChecksum('ALTER TABLE users\n  ADD COLUMN mfa_last_step bigint NOT NULL DEFAULT -1;\n'),
+  );
+  const accountingLfSql = accountingTransactionControls.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const accountingCrLfChecksum = createHash('sha256')
+    .update(accountingLfSql.replace(/\n/g, '\r\n'))
+    .digest('hex');
+  assert.equal(accountingCrLfChecksum, '12e234692d24e4f3521a6a8111b4a8752c48d0f26a4b3876ed49f7fec57fd802');
+  assert.doesNotThrow(() => assertMigrationChecksum(
+    '004_accounting_transaction_controls.sql',
+    accountingCrLfChecksum,
+    migrationChecksum(accountingTransactionControls),
+  ));
+  assert.throws(
+    () => assertMigrationChecksum(
+      '004_accounting_transaction_controls.sql',
+      accountingCrLfChecksum,
+      migrationChecksum(`${accountingTransactionControls}\n-- changed`),
+    ),
+    /has changed since it was applied/,
+  );
+  assert.throws(
+    () => assertMigrationChecksum(
+      '005_unrelated_migration.sql',
+      accountingCrLfChecksum,
+      migrationChecksum(accountingTransactionControls),
+    ),
+    /has changed since it was applied/,
   );
   assert.doesNotThrow(() => assertMigrationChecksum('001_example.sql', checksum, checksum));
   assert.doesNotThrow(() => assertMigrationChecksum('001_legacy.sql', null, checksum));
