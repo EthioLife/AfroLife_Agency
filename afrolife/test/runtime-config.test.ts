@@ -368,7 +368,82 @@ test('production environment templates keep Insurance unset until cutover is app
     assert.match(contents, /^INSURANCE_SERVICE_URL=\s*$/m);
     assert.match(contents, /^INSURANCE_GATEWAY_SECRET=\s*$/m);
     assert.match(contents, /^INSURANCE_SERVICE_CUTOVER_READY=0$/m);
+    for (const key of [
+      'EDIR_SERVICE_URL',
+      'EDIR_GATEWAY_SECRET',
+      'ACCOUNTING_SERVICE_URL',
+      'ACCOUNTING_GATEWAY_SECRET',
+      'ACCOUNTING_INGEST_SECRET',
+      'ACCOUNTING_SUBSCRIBER_SERVICE_URL',
+      'ACCOUNTING_SUBSCRIBER_GATEWAY_SECRET',
+      'MFI_SERVICE_URL',
+      'MFI_GATEWAY_SECRET',
+      'GLOBAL_BI_SERVICE_URL',
+      'GLOBAL_BI_GATEWAY_SECRET',
+    ]) {
+      assert.match(contents, new RegExp(`^${key}=\\s*$`, 'm'), `${template} should leave ${key} unset`);
+    }
+    assert.match(contents, /^GLOBAL_BI_SERVICE_CUTOVER_READY=0$/m);
   }
+});
+
+test('Edir and Accounting gateways require valid, distinct service credentials', () => {
+  const gateways = [
+    ['EDIR_SERVICE_URL', 'EDIR_GATEWAY_SECRET'],
+    ['ACCOUNTING_SERVICE_URL', 'ACCOUNTING_GATEWAY_SECRET'],
+    ['ACCOUNTING_SUBSCRIBER_SERVICE_URL', 'ACCOUNTING_SUBSCRIBER_GATEWAY_SECRET'],
+  ] as const;
+
+  for (const [url, secret] of gateways) {
+    const configured: Record<string, string | undefined> = {
+      ...safeProductionEnvironment,
+      [url]: 'https://service.internal',
+      [secret]: 'unique-gateway-secret-value-1234567890',
+    };
+    if (url === 'ACCOUNTING_SERVICE_URL') {
+      configured.ACCOUNTING_INGEST_SECRET = 'unique-ingest-secret-value-123456789012';
+    }
+    assert.doesNotThrow(() => loadRuntimeConfig(configured));
+    assert.throws(
+      () => loadRuntimeConfig({ ...configured, [secret]: undefined }),
+      new RegExp(`${secret} must be a unique`),
+    );
+    assert.throws(
+      () => loadRuntimeConfig({ ...configured, [secret]: 'short' }),
+      new RegExp(`${secret} must be a unique`),
+    );
+    assert.throws(
+      () => loadRuntimeConfig({ ...configured, [url]: 'http://service.internal:3300' }),
+      new RegExp(`${url} must be an HTTPS origin`),
+    );
+  }
+});
+
+test('Accounting event delivery requires a complete URL and unique ingest secret', () => {
+  const serviceUrl = 'https://accounting.internal';
+  const ingestSecret = 'unique-ingest-secret-value-123456789012';
+  assert.throws(
+    () => loadRuntimeConfig({ ...safeProductionEnvironment, ACCOUNTING_SERVICE_URL: serviceUrl }),
+    /ACCOUNTING_SERVICE_URL and ACCOUNTING_INGEST_SECRET must be configured together/,
+  );
+  assert.throws(
+    () => loadRuntimeConfig({ ...safeProductionEnvironment, ACCOUNTING_INGEST_SECRET: ingestSecret }),
+    /ACCOUNTING_SERVICE_URL and ACCOUNTING_INGEST_SECRET must be configured together/,
+  );
+  assert.throws(
+    () => loadRuntimeConfig({
+      ...safeProductionEnvironment,
+      ACCOUNTING_SERVICE_URL: serviceUrl,
+      ACCOUNTING_INGEST_SECRET: 'short',
+    }),
+    /ACCOUNTING_INGEST_SECRET must be a unique/,
+  );
+  assert.doesNotThrow(() => loadRuntimeConfig({
+    ...safeProductionEnvironment,
+    ACCOUNTING_SERVICE_URL: serviceUrl,
+    ACCOUNTING_GATEWAY_SECRET: 'unique-gateway-secret-value-1234567890',
+    ACCOUNTING_INGEST_SECRET: ingestSecret,
+  }));
 });
 
 test('Agency service gateways require explicit cutover readiness and service credentials', () => {

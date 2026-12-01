@@ -22,8 +22,8 @@ const usersFile=process.env.PROPERTY_E2E_USERS_FILE??join(process.env.LOCALAPPDA
 const users=new Map();
 const credentialsText=process.env.PROPERTY_E2E_USERS_DATA??readFileSync(usersFile,'utf8');
 for(const line of credentialsText.split(/\r?\n/)){
-  const match=line.match(/^([^|]+?)\s*\|\s*(\+\d+)\s*\|\s*(.+)$/);
-  if(match)users.set(match[1].trim(),{phone:match[2],password:match[3]});
+  const match=line.match(/^([^|]+?)\s*\|\s*(\+\d+)\s*\|\s*([^|]+?)(?:\s*\|\s*MFA\s+(.+))?$/);
+  if(match)users.set(match[1].trim(),{phone:match[2],password:match[3],...(match[4]?{mfaSecret:match[4]}:{})});
 }
 for(const [role,phone] of [['finance_manager','+12025550106'],['finance_manager (second account for four-eyes review)','+12025550112'],['finance_manager (independent payment reconciler)','+12025550113'],['finance','+12025550105'],['super_admin','+12025550101'],['super_admin (second account for four-eyes review)','+12025550102'],['field_agent','+12025550108'],['property_owner','+12025550111']])
   assert.equal(users.get(role)?.phone,phone,`Expected synthetic local ${role} identity`);
@@ -64,7 +64,10 @@ async function request(method,path,token,body,expected=200,tenantSystemId){
   return data;
 }
 async function login(role){
-  const response=await fetch(`${api}/auth/login`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(users.get(role))});
+  const identity=users.get(role);
+  const response=await fetch(`${api}/auth/login`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({
+    phone:identity.phone,password:identity.password,...(identity.mfaSecret?{code:totp(identity.mfaSecret)}:{}),
+  })});
   const data=await response.json();assert.equal(response.status,200,`${role} mock login failed: ${JSON.stringify(data)}`);
   if(data.restrict==='mfa'){
     const setup=await request('POST','/auth/mfa/setup',data.token,{});

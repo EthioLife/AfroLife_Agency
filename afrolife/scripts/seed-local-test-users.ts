@@ -5,6 +5,8 @@ import { execFileSync } from 'node:child_process';
 import bcrypt from 'bcryptjs';
 import dotenv from 'dotenv';
 import pg from 'pg';
+import { mfaKeys, seal } from '../src/security.js';
+import { newSecret } from '../src/totp.js';
 
 const localEnv = process.env.AFROLIFE_ENV_FILE
   ?? join(process.env.LOCALAPPDATA ?? '', 'AfroLife', 'afrolife.env');
@@ -21,8 +23,12 @@ const credentialPath = process.env.AFROLIFE_TEST_USERS_FILE
 if (!connectionString) {
   throw new Error('Run this only on Windows with the local AfroLife environment configured.');
 }
-if (existsSync(credentialPath)) {
+const canOverwriteCredentialFile = dockerQaMode || containerizedDisposableDatabase;
+if (existsSync(credentialPath) && !canOverwriteCredentialFile) {
   throw new Error(`Credential file already exists at ${credentialPath}. Move it safely before re-running.`);
+}
+if (existsSync(credentialPath) && canOverwriteCredentialFile) {
+  unlinkSync(credentialPath);
 }
 const localUrl = new URL(connectionString);
 const databaseName = decodeURIComponent(localUrl.pathname.replace(/^\/+/, ''));
@@ -91,28 +97,50 @@ try {
     { key: 'worker', name: 'LOCAL QA Worker', role: 'worker', phone: '+12025550110' },
     { key: 'property_owner', name: 'LOCAL QA Property Owner', role: 'property_owner', phone: '+12025550111' },
   ];
-  const collisions = await client.query('SELECT phone FROM users WHERE phone = ANY($1::text[])', [definitions.map((user) => user.phone)]);
-  if (collisions.rowCount) {
-    throw new Error(`Reserved local QA phone numbers are already in use (${collisions.rows.map((row) => row.phone).join(', ')}); no accounts were created.`);
-  }
-
-  const credentials: Array<{ role: string; phone: string; password: string }> = [];
+  const credentials: Array<{ role: string; phone: string; password: string; mfaSecret?: string }> = [];
+  const mfaSecrets = new Map<string, string>();
   const ids = new Map<string, string>();
   await client.query('BEGIN');
   for (const definition of definitions) {
     const password = `AfroQA!${randomBytes(24).toString('base64url')}`;
     const createdBy = definition.key === 'super_admin_1' ? null : ids.get('super_admin_1');
-    const result = await client.query(
-      `INSERT INTO users (legal_name, phone, email, role, territory_id, password_hash,
-                          must_change_password, kyc_status, active, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,false,'verified',true,$7)
-       RETURNING id`,
-      [definition.name, definition.phone, `${definition.key}@example.test`, definition.role,
-        ['master_agent', 'field_agent'].includes(definition.role) ? territory.id : null,
-        await bcrypt.hash(password, 12), createdBy ?? null],
+    const existing = await client.query(
+      'SELECT id, legal_name, role FROM users WHERE phone=$1 FOR UPDATE',
+      [definition.phone],
     );
-    const userId = result.rows[0].id as string;
+    if (existing.rows[0] && (existing.rows[0].legal_name !== definition.name || existing.rows[0].role !== definition.role)) {
+      throw new Error(`Reserved QA phone ${definition.phone} belongs to an unexpected account; no changes were committed.`);
+    }
+    let userId: string;
+    if (existing.rows[0]) {
+      userId = existing.rows[0].id;
+      await client.query(
+        `UPDATE users SET password_hash=$2, must_change_password=false, kyc_status='verified',
+           active=true, failed_logins=0, locked_until=NULL WHERE id=$1`,
+        [userId, await bcrypt.hash(password, 12)],
+      );
+    } else {
+      const result = await client.query(
+        `INSERT INTO users (legal_name, phone, email, role, territory_id, password_hash,
+                            must_change_password, kyc_status, active, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,false,'verified',true,$7)
+         RETURNING id`,
+        [definition.name, definition.phone, `${definition.key}@example.test`, definition.role,
+          ['master_agent', 'field_agent'].includes(definition.role) ? territory.id : null,
+          await bcrypt.hash(password, 12), createdBy ?? null],
+      );
+      userId = result.rows[0].id as string;
+    }
     ids.set(definition.key, userId);
+    if (['global_admin', 'super_admin', 'corporate_business_manager', 'compliance', 'finance', 'finance_manager'].includes(definition.role)) {
+      const mfaSecret = newSecret();
+      const key = mfaKeys(process.env.JWT_SECRET ?? '', process.env.MFA_ENC_KEY)[0];
+      await client.query(
+        `UPDATE users SET mfa_enabled=true, mfa_secret=$2, mfa_last_step=-1 WHERE id=$1`,
+        [userId, seal(mfaSecret, key)],
+      );
+      mfaSecrets.set(definition.key, mfaSecret);
+    }
     const credentialRole = definition.key === 'super_admin_2'
       ? 'super_admin (second account for four-eyes review)'
       : definition.key === 'finance_manager_reviewer'
@@ -124,11 +152,18 @@ try {
       role: credentialRole,
       phone: definition.phone,
       password,
+      mfaSecret: mfaSecrets.get(definition.key),
     });
     if (definition.role === 'master_agent') {
-      await client.query('INSERT INTO agents (id, agent_type, parent_id, territory_id) VALUES ($1,\'master\',NULL,$2)', [userId, territory.id]);
+      await client.query(
+        'INSERT INTO agents (id, agent_type, parent_id, territory_id) VALUES ($1,\'master\',NULL,$2) ON CONFLICT (id) DO UPDATE SET agent_type=\'master\',parent_id=NULL,territory_id=$2',
+        [userId, territory.id],
+      );
     } else if (definition.role === 'field_agent') {
-      await client.query('INSERT INTO agents (id, agent_type, parent_id, territory_id) VALUES ($1,\'field\',$2,$3)', [userId, ids.get('master_agent'), territory.id]);
+      await client.query(
+        'INSERT INTO agents (id, agent_type, parent_id, territory_id) VALUES ($1,\'field\',$2,$3) ON CONFLICT (id) DO UPDATE SET agent_type=\'field\',parent_id=$2,territory_id=$3',
+        [userId, ids.get('master_agent'), territory.id],
+      );
     }
   }
 
@@ -140,7 +175,17 @@ try {
       `INSERT INTO user_signups
          (user_id, account_type, requested_plan, payment_status, agent_type, territory_id,
           parent_agent_id, status, reviewed_by, reviewed_at)
-       VALUES ($1,$2,$3,'not_required',$4,$5,$6,'approved',$7,now())`,
+       VALUES ($1,$2,$3,'not_required',$4,$5,$6,'approved',$7,now())
+       ON CONFLICT(user_id) DO UPDATE SET
+         account_type=EXCLUDED.account_type,
+         requested_plan=EXCLUDED.requested_plan,
+         payment_status=EXCLUDED.payment_status,
+         agent_type=EXCLUDED.agent_type,
+         territory_id=EXCLUDED.territory_id,
+         parent_agent_id=EXCLUDED.parent_agent_id,
+         status='approved',
+         reviewed_by=EXCLUDED.reviewed_by,
+         reviewed_at=now()`,
       [userId, accountType,
         ['agent', 'property_owner'].includes(accountType) ? 'free' : null,
         accountType === 'agent' ? (definition.role === 'master_agent' ? 'master' : 'field') : null,
@@ -185,6 +230,76 @@ try {
     );
   }
 
+  const platformPackage = (await client.query(
+    `INSERT INTO platform_service_packages(package_key,display_name,description,active,created_by)
+     VALUES($1,'Local QA','Synthetic local-only QA service entitlement',true,$2)
+     ON CONFLICT(package_key) DO UPDATE SET
+       display_name=EXCLUDED.display_name,description=EXCLUDED.description,active=true,updated_at=now()
+     RETURNING id`,
+    ['local-qa', reviewerId],
+  )).rows[0];
+  await client.query(
+    `INSERT INTO platform_service_package_items(package_id,service_key)
+     SELECT $1,service_key FROM platform_services WHERE available
+     ON CONFLICT(package_id,service_key) DO NOTHING`,
+    [platformPackage.id],
+  );
+  const platformTenant = (await client.query(
+    `INSERT INTO platform_tenants(tenant_key,display_name,status,hosting_mode,region,
+       deployment_status,deployment_verification_reference,created_by)
+     VALUES($1,'Local QA AfroSherik','active','on_premises','Ethiopia',
+       'verified','Synthetic local QA fixture',$2)
+     ON CONFLICT(tenant_key) DO UPDATE SET
+       display_name='Local QA AfroSherik',status='active',hosting_mode='on_premises',
+       region='Ethiopia',deployment_status='verified',
+       deployment_verification_reference='Synthetic local QA fixture',updated_at=now()
+     RETURNING id`,
+    ['local-qa-afrosherik', reviewerId],
+  )).rows[0];
+  await client.query(
+    'INSERT INTO platform_tenant_packages(tenant_id,package_id,assigned_by) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',
+    [platformTenant.id, platformPackage.id, reviewerId],
+  );
+  await client.query(
+    `INSERT INTO platform_tenant_admins(tenant_id,user_id,assigned_by)
+     SELECT $1,id,$2 FROM users
+     WHERE id=ANY($3::uuid[]) AND role='super_admin'
+     ON CONFLICT(tenant_id,user_id) DO NOTHING`,
+    [platformTenant.id, reviewerId, [ids.get('super_admin_1'), ids.get('super_admin_2')]],
+  );
+  const learningFixtures = [
+    {
+      title: 'Welcome to your AfroSherik workspace',
+      summary: 'A short local QA guide to signing in and locating role-scoped tools.',
+      category: 'general_support',
+      audience_roles: ['customer', 'worker', 'property_owner', 'super_admin'],
+      body: 'Use the workspace overview first, then open only the section relevant to your role. Synthetic test data only.',
+    },
+    {
+      title: 'Worker account and assignment guide',
+      summary: 'Synthetic training for workers to review assignments, shifts, reports, and support.',
+      category: 'workforce_onboarding',
+      audience_roles: ['worker'],
+      body: 'Open My work to review assigned shifts and submitted work. No live payroll or employer system is connected in QA.',
+    },
+  ];
+  for (const fixture of learningFixtures) {
+    await client.query(
+      `UPDATE learning_content SET
+         summary=$2,category=$3,content_type='article',audience_roles=$4::text[],video_url=NULL,
+         body=$5,status='published',updated_by=$6,updated_at=now()
+       WHERE title=$1`,
+      [fixture.title, fixture.summary, fixture.category, fixture.audience_roles, fixture.body, reviewerId],
+    );
+    await client.query(
+      `INSERT INTO learning_content
+         (title,summary,category,content_type,audience_roles,video_url,body,status,created_by,updated_by)
+       SELECT $1,$2,$3,'article',$4::text[],NULL,$5,'published',$6,$6
+       WHERE NOT EXISTS (SELECT 1 FROM learning_content WHERE title=$1)`,
+      [fixture.title, fixture.summary, fixture.category, fixture.audience_roles, fixture.body, reviewerId],
+    );
+  }
+
   mkdirSync(dirname(credentialPath), { recursive: true });
   const contents = [
     'AfroLife local test accounts',
@@ -193,7 +308,7 @@ try {
     `Database: ${identity.database} on ${identity.address}:${identity.port}`,
     '',
     'Role | Login phone | Password',
-    ...credentials.map((item) => `${item.role} | ${item.phone} | ${item.password}`),
+    ...credentials.map((item) => `${item.role} | ${item.phone} | ${item.password}${item.mfaSecret ? ` | MFA ${item.mfaSecret}` : ''}`),
     '',
     'All passwords are unique. Delete this file when finished testing.',
   ].join('\n');

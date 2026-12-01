@@ -233,7 +233,22 @@ function validateInsuranceServiceCutover(env: Environment) {
   }
 }
 
-const agencyServiceCutovers = [
+const agencyServiceCutovers: Array<{ label: string; url: string; secret: string; readiness?: string }> = [
+  {
+    label: 'AfroLife Edir',
+    url: 'EDIR_SERVICE_URL',
+    secret: 'EDIR_GATEWAY_SECRET',
+  },
+  {
+    label: 'Internal Accounting',
+    url: 'ACCOUNTING_SERVICE_URL',
+    secret: 'ACCOUNTING_GATEWAY_SECRET',
+  },
+  {
+    label: 'Subscriber Accounting',
+    url: 'ACCOUNTING_SUBSCRIBER_SERVICE_URL',
+    secret: 'ACCOUNTING_SUBSCRIBER_GATEWAY_SECRET',
+  },
   {
     label: 'Workforce Management',
     url: 'WORKER_MANAGEMENT_SERVICE_URL',
@@ -285,14 +300,14 @@ function validateServiceOrigin(env: Environment, key: string, label: string): st
 function validateAgencyServiceCutovers(env: Environment) {
   for (const service of agencyServiceCutovers) {
     const serviceUrl = env[service.url]?.trim();
-    const readiness = env[service.readiness];
-    if (readiness !== undefined && !['0', '1'].includes(readiness)) {
+    const readiness = service.readiness ? env[service.readiness] : undefined;
+    if (service.readiness && readiness !== undefined && !['0', '1'].includes(readiness)) {
       throw new Error(`${service.readiness} must be 0 or 1`);
     }
-    if (serviceUrl && readiness !== '1') {
+    if (service.readiness && serviceUrl && readiness !== '1') {
       throw new Error(`${service.readiness}=1 is required before enabling the ${service.label} service gateway`);
     }
-    if (readiness === '1' && !serviceUrl) {
+    if (service.readiness && readiness === '1' && !serviceUrl) {
       throw new Error(`${service.url} is required when ${service.readiness} is enabled`);
     }
     if (!serviceUrl) continue;
@@ -303,9 +318,9 @@ function validateAgencyServiceCutovers(env: Environment) {
       throw new Error(`${service.secret} must be a unique, non-placeholder secret of at least 32 characters when the ${service.label} service gateway is enabled`);
     }
     const otherGatewaySecrets = [
-      { url: 'EDIR_SERVICE_URL', secret: 'EDIR_GATEWAY_SECRET' },
       { url: 'INSURANCE_SERVICE_URL', secret: 'INSURANCE_GATEWAY_SECRET' },
       { url: 'MFI_SERVICE_URL', secret: 'MFI_GATEWAY_SECRET' },
+      { url: 'ACCOUNTING_SERVICE_URL', secret: 'ACCOUNTING_INGEST_SECRET' },
       ...agencyServiceCutovers
         .filter((other) => other.url !== service.url)
         .map((other) => ({ url: other.url, secret: other.secret })),
@@ -313,6 +328,17 @@ function validateAgencyServiceCutovers(env: Environment) {
     if (otherGatewaySecrets.some((key) => env[key]?.trim() === secret)) {
       throw new Error(`${service.secret} must be unique across enabled service gateways`);
     }
+  }
+}
+
+function validateAccountingIngestConfiguration(env: Environment) {
+  const serviceUrl = env.ACCOUNTING_SERVICE_URL?.trim();
+  const ingestSecret = env.ACCOUNTING_INGEST_SECRET?.trim();
+  if (Boolean(serviceUrl) !== Boolean(ingestSecret)) {
+    throw new Error('ACCOUNTING_SERVICE_URL and ACCOUNTING_INGEST_SECRET must be configured together');
+  }
+  if (ingestSecret && (ingestSecret.length < 32 || isPlaceholder(ingestSecret))) {
+    throw new Error('ACCOUNTING_INGEST_SECRET must be a unique, non-placeholder secret of at least 32 characters');
   }
 }
 
@@ -436,6 +462,7 @@ function productionConfig(
 
 export function loadRuntimeConfig(env: Environment): RuntimeConfig {
   validateInsuranceServiceCutover(env);
+  validateAccountingIngestConfiguration(env);
   validateAgencyServiceCutovers(env);
   const idleTimeout = sessionIdleTimeoutMinutes(env);
   const adminPortal = adminPortalConfig(env);
