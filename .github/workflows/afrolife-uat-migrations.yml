@@ -1,0 +1,160 @@
+name: AfroLife UAT migrations
+
+on:
+  push:
+    branches:
+      - aletcloud-prod-disabled-insurance
+    paths:
+      - 'afrolife/migrations/**'
+      - '.github/workflows/afrolife-uat-migrations.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: read
+
+concurrency:
+  group: afrolife-uat-schema
+  cancel-in-progress: false
+
+jobs:
+  migrate-uat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: afrolife-uat
+    defaults:
+      run:
+        working-directory: afrolife
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Identify and verify the tested release commit
+        id: release
+        env:
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          read -r -a commit <<< "$(git rev-list --parents -n 1 "$RELEASE_SHA")"
+          if [[ "${#commit[@]}" -eq 3 ]]; then
+            tested_sha="${commit[2]}"
+          elif [[ "${#commit[@]}" -eq 2 ]]; then
+            tested_sha="${commit[1]}"
+          else
+            echo "::error::The UAT release commit has an unexpected parent count."
+            exit 1
+          fi
+          echo "tested_sha=$tested_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Require successful quality and disposable database checks
+        uses: actions/github-script@v7
+        env:
+          TESTED_SHA: ${{ steps.release.outputs.tested_sha }}
+        with:
+          script: |
+            const { data } = await github.rest.checks.listForRef({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: process.env.TESTED_SHA,
+              per_page: 100,
+            });
+            const required = ['unit-and-build', 'disposable-database-integration'];
+            const failed = required.filter((name) =>
+              !data.check_runs.some((run) =>
+                run.name === name && run.status === 'completed' && run.conclusion === 'success'));
+            if (failed.length) {
+              core.setFailed(`Successful checks are missing for the tested UAT release: ${failed.join(', ')}`);
+            }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: afrolife/package-lock.json
+
+      - run: npm ci
+
+      - name: Require UAT backup evidence and isolated database credentials
+        env:
+          BACKUP_REFERENCE: ${{ vars.ALETCLOUD_UAT_BACKUP_REFERENCE }}
+          DATABASE_URL: ${{ secrets.ALETCLOUD_UAT_DATABASE_URL }}
+          MIGRATION_DATABASE_URL: ${{ secrets.ALETCLOUD_UAT_MIGRATION_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          [[ -n "$BACKUP_REFERENCE" ]] || {
+            echo "::error::Record the current verified UAT backup reference in the afrolife-uat environment before migration."
+            exit 1
+          }
+          [[ -n "$DATABASE_URL" && -n "$MIGRATION_DATABASE_URL" ]] || {
+            echo "::error::Configure UAT-only runtime and migration-owner database URLs in the protected afrolife-uat environment."
+            exit 1
+          }
+          node --input-type=module <<'NODE'
+          const runtime = new URL(process.env.DATABASE_URL);
+          const migration = new URL(process.env.MIGRATION_DATABASE_URL);
+          for (const [name, url] of [['DATABASE_URL', runtime], ['MIGRATION_DATABASE_URL', migration]]) {
+            if (!['postgres:', 'postgresql:'].includes(url.protocol) || !url.hostname || !url.username || !url.password || url.pathname === '/') {
+              throw new Error(`${name} must be a PostgreSQL URL with a database and credentials`);
+            }
+            if (['localhost', '127.0.0.1', '::1'].includes(url.hostname)
+              || url.hostname.endsWith('.local') || url.hostname.endsWith('.svc')
+              || url.hostname.endsWith('.svc.cluster.local')) {
+              throw new Error(`${name} uses a private/local host unavailable to the hosted UAT migration runner`);
+            }
+          }
+          if (runtime.hostname !== migration.hostname || runtime.port !== migration.port
+            || runtime.pathname !== migration.pathname) {
+            throw new Error('UAT runtime and migration URLs must target the same database host, port, and database name');
+          }
+          if (decodeURIComponent(runtime.username) === decodeURIComponent(migration.username)) {
+            throw new Error('UAT runtime and migration URLs must use separate database roles');
+          }
+          NODE
+
+      - name: Apply checksummed UAT migrations
+        env:
+          DATABASE_URL: ${{ secrets.ALETCLOUD_UAT_DATABASE_URL }}
+          MIGRATION_DATABASE_URL: ${{ secrets.ALETCLOUD_UAT_MIGRATION_DATABASE_URL }}
+        run: npm run db:migrate
+
+      - name: Verify restricted UAT runtime role
+        env:
+          DATABASE_URL: ${{ secrets.ALETCLOUD_UAT_DATABASE_URL }}
+          MIGRATION_DATABASE_URL: ${{ secrets.ALETCLOUD_UAT_MIGRATION_DATABASE_URL }}
+        run: npm run db:check-runtime-acls
+
+      - name: Require deployed UAT migration readiness
+        env:
+          UAT_READINESS_URL: https://afrolife-agency.app.aletcloud.com/readyz
+        run: |
+          set -euo pipefail
+          readiness="$RUNNER_TEMP/afrolife-uat-readiness.json"
+          ready=false
+          for attempt in $(seq 1 18); do
+            if status="$(curl --silent --show-error --max-time 20 \
+              --output "$readiness" --write-out '%{http_code}' "$UAT_READINESS_URL")"; then
+              :
+            else
+              status=000
+            fi
+            if [[ "$status" == "200" ]] && jq -e '
+              .ok == true and
+              .checks.migrations.current == true and
+              .checks.migrations.checksumMismatches == 0 and
+              .checks.migrations.checksumsUnverified == 0 and
+              .checks.migrations.unexpectedMigrations == 0 and
+              .checks.private_storage == "available"
+            ' "$readiness" > /dev/null; then
+              ready=true
+              break
+            fi
+            sleep 10
+          done
+          if [[ "$ready" != true ]]; then
+            jq '{ok, checks: {database, migrations, private_storage}}' "$readiness" || true
+            echo "::error::UAT did not report complete migration and storage readiness."
+            exit 1
+          fi
+          jq '{migrations: .checks.migrations, private_storage: .checks.private_storage}' "$readiness"
