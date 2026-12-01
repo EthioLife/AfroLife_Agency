@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import dotenv from 'dotenv';
 import pg from 'pg';
@@ -137,9 +138,12 @@ async function findPort() {
   return (await findPorts(1))[0];
 }
 
-const [propertyPort, staffingPort, staffingServicePort, clamAvPort] = await findPorts(4);
+const [propertyPort, staffingPort, staffingServicePort, clamAvPort, accountingPort] = await findPorts(5);
 let clamAvConnectionCount = 0;
 let clamAvScanCount = 0;
+let accountingDeliveryCount = 0;
+const accountingIngestSecret = randomBytes(48).toString('hex');
+const accountingServiceUrl = `http://127.0.0.1:${accountingPort}`;
 const clamAvTestServer = createServer((socket) => {
   clamAvConnectionCount++;
   let buffer = Buffer.alloc(0);
@@ -168,6 +172,79 @@ const clamAvTestServer = createServer((socket) => {
 await new Promise((resolveListen, rejectListen) => {
   clamAvTestServer.once('error', rejectListen);
   clamAvTestServer.listen(clamAvPort, '127.0.0.1', resolveListen);
+});
+
+const accountingTestServer = createHttpServer((request, response) => {
+  if (request.method === 'GET' && request.url === '/healthz') {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end('{"ok":true}');
+    return;
+  }
+  if (request.method !== 'POST' || request.url !== '/api/v1/accounting/internal/events') {
+    response.writeHead(404);
+    response.end();
+    return;
+  }
+
+  const chunks = [];
+  let bodySize = 0;
+  request.on('data', (chunk) => {
+    bodySize += chunk.length;
+    if (bodySize <= 1_000_000) chunks.push(chunk);
+  });
+  request.on('end', () => {
+    if (bodySize > 1_000_000) {
+      response.writeHead(413);
+      response.end();
+      return;
+    }
+
+    const source = request.headers['x-accounting-source'];
+    const timestamp = request.headers['x-accounting-timestamp'];
+    const suppliedSignature = request.headers['x-accounting-signature'];
+    const timestampNumber = typeof timestamp === 'string' ? Number(timestamp) : NaN;
+    const body = Buffer.concat(chunks).toString('utf8');
+    const bodyHash = createHash('sha256').update(body).digest('hex');
+    const expectedSignature = createHmac('sha256', accountingIngestSecret)
+      .update(`${source}\n${timestamp}\nPOST\n${request.url}\n${bodyHash}`)
+      .digest();
+    const actualSignature = typeof suppliedSignature === 'string' && /^[\da-f]{64}$/i.test(suppliedSignature)
+      ? Buffer.from(suppliedSignature, 'hex')
+      : Buffer.alloc(0);
+    if (source !== 'afrolife_core'
+      || !Number.isSafeInteger(timestampNumber)
+      || Math.abs(Date.now() - timestampNumber) > 60_000
+      || actualSignature.length !== expectedSignature.length
+      || !timingSafeEqual(actualSignature, expectedSignature)) {
+      response.writeHead(401);
+      response.end();
+      return;
+    }
+
+    let event;
+    try {
+      event = JSON.parse(body);
+    } catch {
+      response.writeHead(400);
+      response.end();
+      return;
+    }
+    if (!event || typeof event.source_event_id !== 'string'
+      || typeof event.source_entity_id !== 'string'
+      || !Array.isArray(event.lines) || event.lines.length === 0) {
+      response.writeHead(422);
+      response.end();
+      return;
+    }
+
+    accountingDeliveryCount++;
+    response.writeHead(202, { 'content-type': 'application/json' });
+    response.end('{"accepted":true}');
+  });
+});
+await new Promise((resolveListen, rejectListen) => {
+  accountingTestServer.once('error', rejectListen);
+  accountingTestServer.listen(accountingPort, '127.0.0.1', resolveListen);
 });
 
 async function startApi(port, env) {
@@ -269,8 +346,10 @@ try {
     STAFFING_SERVICE_URL: '',
     PROPERTY_MANAGEMENT_SERVICE_URL: '',
     MARKETPLACE_SERVICE_URL: '',
-    ACCOUNTING_SERVICE_URL: 'http://127.0.0.1:1',
-    ACCOUNTING_INGEST_SECRET: randomBytes(48).toString('hex'),
+    ACCOUNTING_SERVICE_URL: accountingServiceUrl,
+    ACCOUNTING_INGEST_SECRET: accountingIngestSecret,
+    AFROLIFE_E2E_ACCOUNTING_SERVICE_URL: accountingServiceUrl,
+    AFROLIFE_E2E_ACCOUNTING_INGEST_SECRET: accountingIngestSecret,
     ACCOUNTING_GATEWAY_SECRET: randomBytes(48).toString('hex'),
     CLAMAV_HOST: '127.0.0.1',
     CLAMAV_PORT: String(clamAvPort),
@@ -459,6 +538,7 @@ try {
   );
   if (suiteExitCode !== 0) console.error(`Core API logs before E2E failure:\n${apiLogs}`);
   assert.equal(suiteExitCode, 0, 'Core HTTP integration suite failed');
+  assert.ok(accountingDeliveryCount > 0, 'Accounting outbox events must be accepted by the local signed-event fixture');
   console.log('Finance E2E passed on a temporary database with a non-superuser runtime role.');
 } finally {
   await stopApi();
@@ -466,6 +546,10 @@ try {
     clamAvTestServer.close((error) => error ? rejectClose(error) : resolveClose());
   });
   console.log(`E2E ClamAV fixture observed ${clamAvConnectionCount} connection(s) and completed ${clamAvScanCount} scan(s).`);
+  await new Promise((resolveClose, rejectClose) => {
+    accountingTestServer.close((error) => error ? rejectClose(error) : resolveClose());
+  });
+  console.log(`E2E accounting fixture accepted ${accountingDeliveryCount} signed event(s).`);
   try { await adminClient.end(); } catch {}
   if (databaseCreated) {
     const cleanup = new pg.Client({ connectionString: adminConnectionString, connectionTimeoutMillis: 5000 });
