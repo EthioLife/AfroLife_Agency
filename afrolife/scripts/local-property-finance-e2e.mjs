@@ -30,10 +30,16 @@ for(const [role,phone] of [['finance_manager','+12025550106'],['finance_manager 
 
 const port=Number(process.env.PROPERTY_E2E_PORT??3317);
 const api=`http://127.0.0.1:${port}/api/v1`;
+const accountingServiceUrl=process.env.AFROLIFE_E2E_ACCOUNTING_SERVICE_URL??'http://127.0.0.1:1';
+const accountingService=new URL(accountingServiceUrl);
+assert.ok(accountingService.protocol==='http:'&&['127.0.0.1','localhost','::1'].includes(accountingService.hostname)
+  &&accountingService.pathname==='/'&&!accountingService.search&&!accountingService.hash,
+  'The local E2E accounting endpoint must be a loopback HTTP origin');
 const child=spawn(process.execPath,['dist/src/server.js'],{cwd:process.cwd(),stdio:'inherit',windowsHide:true,env:{...process.env,
   NODE_ENV:'development',HOST:'127.0.0.1',PORT:String(port),
   ACCOUNTING_GATEWAY_SECRET:'local-property-finance-gateway-secret-only',
-  ACCOUNTING_SERVICE_URL:'http://127.0.0.1:1',ACCOUNTING_INGEST_SECRET:'local-property-finance-e2e-secret-only',
+  ACCOUNTING_SERVICE_URL:accountingServiceUrl,
+  ACCOUNTING_INGEST_SECRET:process.env.AFROLIFE_E2E_ACCOUNTING_INGEST_SECRET??'local-property-finance-e2e-secret-only',
 }});
 async function waitForServer(){
   let lastHealth='no response';

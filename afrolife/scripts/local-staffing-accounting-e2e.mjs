@@ -28,9 +28,14 @@ const staffingTestDb=new pg.Pool({connectionString:process.env.STAFFING_TEST_DAT
 const port=Number(process.env.STAFFING_E2E_PORT??3318),api=`http://127.0.0.1:${port}/api/v1`;
 const staffingPort=Number(process.env.STAFFING_SERVICE_E2E_PORT??3401);
 const staffingUrl=`http://127.0.0.1:${staffingPort}`;
+const accountingServiceUrl=process.env.AFROLIFE_E2E_ACCOUNTING_SERVICE_URL??'http://127.0.0.1:1';
+const accountingService=new URL(accountingServiceUrl);
+assert.ok(accountingService.protocol==='http:'&&['127.0.0.1','localhost','::1'].includes(accountingService.hostname)
+  &&accountingService.pathname==='/'&&!accountingService.search&&!accountingService.hash,
+  'The local E2E accounting endpoint must be a loopback HTTP origin');
 const staffingSecret=randomBytes(48).toString('base64url');
 const service=spawn(process.execPath,['dist/services/staffing/server.js'],{cwd:process.cwd(),stdio:'inherit',windowsHide:true,env:{...process.env,HOST:'127.0.0.1',PORT:String(staffingPort),STAFFING_GATEWAY_SECRET:staffingSecret}});
-const child=spawn(process.execPath,['dist/src/server.js'],{cwd:process.cwd(),stdio:'inherit',windowsHide:true,env:{...process.env,NODE_ENV:'development',HOST:'127.0.0.1',PORT:String(port),STAFFING_SERVICE_URL:staffingUrl,STAFFING_GATEWAY_SECRET:staffingSecret,STAFFING_SERVICE_CUTOVER_READY:'1',ACCOUNTING_GATEWAY_SECRET:'local-staffing-finance-gateway-secret',ACCOUNTING_SERVICE_URL:'http://127.0.0.1:1',ACCOUNTING_INGEST_SECRET:'local-staffing-finance-e2e-secret'}});
+const child=spawn(process.execPath,['dist/src/server.js'],{cwd:process.cwd(),stdio:'inherit',windowsHide:true,env:{...process.env,NODE_ENV:'development',HOST:'127.0.0.1',PORT:String(port),STAFFING_SERVICE_URL:staffingUrl,STAFFING_GATEWAY_SECRET:staffingSecret,STAFFING_SERVICE_CUTOVER_READY:'1',ACCOUNTING_GATEWAY_SECRET:'local-staffing-finance-gateway-secret',ACCOUNTING_SERVICE_URL:accountingServiceUrl,ACCOUNTING_INGEST_SECRET:process.env.AFROLIFE_E2E_ACCOUNTING_INGEST_SECRET??'local-staffing-finance-e2e-secret'}});
 async function stopChild(processHandle){
   if(processHandle.exitCode!==null||processHandle.signalCode!==null)return;
   const exited=new Promise(resolveExit=>processHandle.once('exit',resolveExit));
