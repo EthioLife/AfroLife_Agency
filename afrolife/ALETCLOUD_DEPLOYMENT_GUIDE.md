@@ -68,6 +68,10 @@ Deploy staging and verify `/healthz` and `/readyz`. Test sign-in, MFA, role-spec
 
 The `migrate-development` job in `AfroLife quality checks` runs after quality jobs pass for a push to `aletcloud-development` that changes `afrolife/migrations/`. It runs the exact tested commit, serializes runs, and fails closed if the push base cannot be verified. Configure the protected `afrolife-development` GitHub Environment for that branch and store only the Development runtime and migration-owner URLs there. Never use UAT or Production credentials. This workflow does not migrate UAT or Production.
 
+### Apply UAT migrations
+
+The `AfroLife UAT migrations` workflow runs when a tested release changes migrations on `aletcloud-prod-disabled-insurance`. Configure the protected `afrolife-uat` GitHub Environment with required human reviewers, a current verified backup reference in `ALETCLOUD_UAT_BACKUP_REFERENCE`, and UAT-only secrets `ALETCLOUD_UAT_DATABASE_URL` and `ALETCLOUD_UAT_MIGRATION_DATABASE_URL`. The URLs must target the same UAT database through the hosted runner, using separate restricted runtime and migration-owner roles. Never reuse Development or Production credentials. The workflow checks the exact tested source commit, applies checksummed migrations, verifies runtime ACLs, and requires the deployed UAT `/readyz` to pass. If a run fails because the environment is not configured, configure it and rerun that failed workflow only after a fresh backup is verified.
+
 ## 6. Production readiness evidence
 
 Before any Production release, record evidence that:
