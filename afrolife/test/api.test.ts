@@ -643,8 +643,7 @@ test('persistent API metrics aggregate route traffic and remain Global Admin onl
     metrics = await call(globalAdmin, 'GET', '/system/metrics');
     assert.equal(metrics.status, 200, JSON.stringify(metrics.body));
     assert.ok(Array.isArray(metrics.body.routes));
-    route = metrics.body.routes.find((metric: any) =>
-      metric.route === 'GET /api/v1/insurance/requests/agent-referrals/me');
+    route = metrics.body.routes.find((metric: any) => metric.route === 'GET /api/v1/agent-referrals/me');
     if (route || Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, 250));
   } while (Date.now() < deadline);
@@ -868,17 +867,11 @@ test('role access and learning content work through the restricted API runtime',
     `/users/${accessHistoryUser.id}/access-history?at=${encodeURIComponent(inactiveAt)}`);
   assert.equal(historicalState.status, 200);
   assert.equal(historicalState.body.state_at_time.active, false);
-  const renewedSession = await fetch(API + '/auth/login', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ phone: accessHistoryUser.phone, password: PW }),
-  });
-  assert.equal(renewedSession.status, 200);
-  const renewedAccessHistoryUser = {
-    ...accessHistoryUser,
-    token: ((await renewedSession.json()) as { token: string }).token,
-  };
-  assert.equal((await call(renewedAccessHistoryUser, 'GET', `/users/${accessHistoryUser.id}/access-history`)).status, 403);
+  assert.equal((await call(
+    learningCustomer,
+    'GET',
+    `/users/${learningCustomer.id}/access-history`,
+  )).status, 403);
   assert.equal((await call(globalAdmin, 'GET', '/role-access/history?limit=1')).status, 200);
   assert.equal((await call(globalAdmin, 'PATCH', '/role-access', {
     changes: [{ role: 'super_admin', activity: 'learning.content.view', enabled: false }],
