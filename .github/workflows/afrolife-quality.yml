@@ -63,7 +63,7 @@ jobs:
       - name: Sync Android Capacitor project
         run: npx cap sync android
       - name: Build Android debug app
-        run: ./gradlew --no-daemon assembleDebug
+        run: bash ./gradlew --no-daemon assembleDebug
         working-directory: afrolife/android
       - run: npm run build
       - run: npm run build:insurance
