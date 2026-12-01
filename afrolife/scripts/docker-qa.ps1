@@ -38,15 +38,60 @@ function New-LocalEnvironment {
       ACCOUNTING_GATEWAY_SECRET = (& node -p "require('node:crypto').randomBytes(48).toString('base64url')").Trim()
       ACCOUNTING_INGEST_SECRET = (& node -p "require('node:crypto').randomBytes(48).toString('base64url')").Trim()
     }
-    $missingAccountingSettings = @($accountingSettings.Keys | Where-Object { $_ -notin $existingKeys })
-    if ($missingAccountingSettings.Count) {
-      $appendLines = @($missingAccountingSettings | ForEach-Object { "$_=$($accountingSettings[$_])" })
+    $bootstrapSettings = [ordered]@{
+      AFROLIFE_DOCKER_QA = '1'
+      AFROLIFE_QA_BOOTSTRAP_ADMIN_NAME = 'Local QA Migration Bootstrap Admin'
+      AFROLIFE_QA_BOOTSTRAP_ADMIN_PHONE = '+12025550999'
+      AFROLIFE_QA_BOOTSTRAP_ADMIN_PASSWORD = (& node -p "require('node:crypto').randomBytes(48).toString('base64url')").Trim()
+    }
+    $additionalSettings = [ordered]@{}
+    foreach ($setting in @($accountingSettings.Keys) + @($bootstrapSettings.Keys)) {
+      if ($setting -notin $existingKeys) {
+        if ($accountingSettings.Contains($setting)) {
+          $additionalSettings[$setting] = $accountingSettings[$setting]
+        } else {
+          $additionalSettings[$setting] = $bootstrapSettings[$setting]
+        }
+      }
+    }
+    if ($additionalSettings.Count) {
+      $appendLines = @($additionalSettings.Keys | ForEach-Object { "$_=$($additionalSettings[$_])" })
       [System.IO.File]::AppendAllText(
         $EnvironmentFile,
         ([string]::Join([Environment]::NewLine, $appendLines) + [Environment]::NewLine),
         [System.Text.UTF8Encoding]::new($false)
       )
     }
+
+    $databaseHttpPort = Get-DatabaseHttpPort
+    $environmentLines = @(Get-Content -LiteralPath $EnvironmentFile)
+    $databaseUrlKeys = @{}
+    for ($index = 0; $index -lt $environmentLines.Count; $index++) {
+      if ($environmentLines[$index] -match '^(DATABASE_URL|MIGRATION_DATABASE_URL)=(.+)$') {
+        $key = $Matches[1]
+        try {
+          $url = [System.UriBuilder]::new($Matches[2])
+        } catch {
+          throw "$key in $EnvironmentFile must be a valid PostgreSQL URL."
+        }
+        if ($url.Scheme -notin @('postgres', 'postgresql') -or $url.Host -ne '127.0.0.1') {
+          throw "$key in $EnvironmentFile must target the local Docker QA database."
+        }
+        $url.Port = $databaseHttpPort
+        $environmentLines[$index] = "$key=$($url.Uri.AbsoluteUri)"
+        $databaseUrlKeys[$key] = $true
+      }
+    }
+    foreach ($key in @('DATABASE_URL', 'MIGRATION_DATABASE_URL')) {
+      if (-not $databaseUrlKeys.ContainsKey($key)) {
+        throw "$EnvironmentFile is missing $key. It was left untouched."
+      }
+    }
+    [System.IO.File]::WriteAllText(
+      $EnvironmentFile,
+      ([string]::Join([Environment]::NewLine, $environmentLines) + [Environment]::NewLine),
+      [System.Text.UTF8Encoding]::new($false)
+    )
     return
   }
 
@@ -59,9 +104,11 @@ function New-LocalEnvironment {
   $accountingDbRuntimePassword = & $secret
   $accountingGatewaySecret = & $secret
   $accountingIngestSecret = & $secret
+  $qaBootstrapAdminPassword = & $secret
   $databaseHttpPort = Get-DatabaseHttpPort
   $lines = @(
     'NODE_ENV=development',
+    'AFROLIFE_DOCKER_QA=1',
     'AFROLIFE_HTTP_PORT=3010',
     "AFROLIFE_DB_HTTP_PORT=$databaseHttpPort",
     "AFROLIFE_DB_ADMIN_PASSWORD=$adminPassword",
@@ -72,6 +119,9 @@ function New-LocalEnvironment {
     "MFA_ENC_KEY=$mfaKey",
     "AFROLIFE_ACCOUNTING_DB_ADMIN_PASSWORD=$accountingDbAdminPassword",
     "AFROLIFE_ACCOUNTING_DB_RUNTIME_PASSWORD=$accountingDbRuntimePassword",
+    'AFROLIFE_QA_BOOTSTRAP_ADMIN_NAME=Local QA Migration Bootstrap Admin',
+    'AFROLIFE_QA_BOOTSTRAP_ADMIN_PHONE=+12025550999',
+    "AFROLIFE_QA_BOOTSTRAP_ADMIN_PASSWORD=$qaBootstrapAdminPassword",
     "ACCOUNTING_GATEWAY_SECRET=$accountingGatewaySecret",
     "ACCOUNTING_INGEST_SECRET=$accountingIngestSecret",
     'MFI_PILOT_ENABLED=1',

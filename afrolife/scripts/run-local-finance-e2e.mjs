@@ -13,14 +13,17 @@ const localEnv = process.env.LOCALAPPDATA
   ? join(process.env.LOCALAPPDATA, 'AfroLife', 'afrolife.env')
   : undefined;
 const configuredEnv = process.env.AFROLIFE_ENV_FILE;
-const envPath = configuredEnv && existsSync(configuredEnv)
-  ? configuredEnv
+const configuredEnvPath = configuredEnv && existsSync(configuredEnv)
+  ? resolve(configuredEnv)
+  : undefined;
+const envPath = configuredEnvPath
+  ? configuredEnvPath
   : existsSync(resolve('.env'))
     ? resolve('.env')
     : localEnv && existsSync(localEnv)
       ? localEnv
       : undefined;
-if (envPath) dotenv.config({ path: envPath });
+if (envPath) dotenv.config({ path: envPath, override: Boolean(configuredEnvPath) });
 
 const adminConnectionString = process.env.MIGRATION_DATABASE_URL;
 assert.ok(adminConnectionString, 'MIGRATION_DATABASE_URL is required to create an isolated local finance test database');
@@ -42,10 +45,17 @@ const githubActionsPostgresService = process.env.GITHUB_ACTIONS === 'true'
   && adminUrl.port === '5433'
   && adminDatabase === 'afrolife'
   && adminUrl.username === 'postgres';
+const dockerQaPort = Number(process.env.AFROLIFE_DB_HTTP_PORT);
+const dockerQaTarget = Boolean(configuredEnvPath)
+  && process.env.AFROLIFE_DOCKER_QA === '1'
+  && Number.isInteger(dockerQaPort)
+  && adminUrl.port === String(dockerQaPort)
+  && adminDatabase === 'afrolife'
+  && adminUrl.username === 'postgres';
 const existingLocalTarget = adminUrl.port === '5433'
   && ['afrolife', 'postgres'].includes(adminDatabase);
 assert.ok(['127.0.0.1', 'localhost', '::1'].includes(adminUrl.hostname)
-  && (existingLocalTarget || temporaryContainerTarget),
+  && (existingLocalTarget || temporaryContainerTarget || dockerQaTarget),
 'Finance E2E setup only provisions databases on the approved loopback PostgreSQL target');
 
 const suffix = `${Date.now()}_${randomBytes(4).toString('hex')}`;
@@ -231,6 +241,7 @@ try {
 
   const testEnv = {
     ...process.env,
+    AFROLIFE_DOCKER_QA: '',
     DATABASE_URL: runtimeUrl.toString(),
     MIGRATION_DATABASE_URL: migrationUrl.toString(),
     TEST_DATABASE_URL: testDatabaseUrl,
@@ -247,10 +258,12 @@ try {
     MFI_SERVICE_URL: '',
     MFI_E2E_DATABASE_URL: migrationUrl.toString(),
     MFI_E2E_USERS_FILE: mfiCredentialsPath,
-    AFROLIFE_FINANCE_E2E_PORT: temporaryContainerTarget
-      ? String(isolatedPort)
-      : githubActionsPostgresService ? adminUrl.port : '',
-    AFROLIFE_TEST_POSTGRES_CONTAINER: temporaryContainerTarget || githubActionsPostgresService ? '1' : '',
+    AFROLIFE_FINANCE_E2E_PORT: dockerQaTarget
+      ? String(dockerQaPort)
+      : temporaryContainerTarget
+        ? String(isolatedPort)
+        : githubActionsPostgresService ? adminUrl.port : '',
+    AFROLIFE_TEST_POSTGRES_CONTAINER: dockerQaTarget || temporaryContainerTarget || githubActionsPostgresService ? '1' : '',
     WORKFORCE_MANAGEMENT_SERVICE_URL: '',
     WORKER_MANAGEMENT_SERVICE_URL: '',
     STAFFING_SERVICE_URL: '',
