@@ -306,7 +306,9 @@ test('Admin onboarding exposes scoped tenant, agent, and KYC workflows with vali
   assert.match(app, /node\('h3', 'Tenant Onboarding'\)/);
   assert.match(app, /node\('h3', 'Super \/ Master Agent Onboarding'\)/);
   assert.match(app, /function createTenantUserForm\(tenant\)/);
-  assert.match(app, /if \(state\.user\.role !== 'super_admin' && canProvisionAgents\)/);
+  assert.match(app, /if \(canProvisionAgents\)/);
+  assert.match(app, /Master Agent template/);
+  assert.match(app, /Direct Agent \(Field Agent\) template/);
   assert.match(app, /node\('h3', 'KYC Data Onboarding Table'\)/);
   assert.match(app, /const visibleUsers = state\.users/);
   assert.match(app, /role === 'global_admin' && user\.signup_account_type/);

@@ -136,6 +136,16 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  clamav:
+    image: clamav/clamav:stable
+    healthcheck:
+      test: ["CMD", "clamdscan", "--ping=1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 2m
+    restart: unless-stopped
+
   app:
     build:
       context: .
@@ -148,6 +158,9 @@ services:
       JWT_SECRET: ${JWT_SECRET:?Run npm run qa:docker:up to create .env.docker}
       MFA_ENC_KEY: ${MFA_ENC_KEY:?Run npm run qa:docker:up to create .env.docker}
       FILE_STORAGE_DIR: /app/afrolife/data/private-files
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: 3310
+      CLAMAV_TIMEOUT_MS: 10000
       EDIR_SERVICE_URL: ${EDIR_SERVICE_URL:-}
       EDIR_GATEWAY_SECRET: ${EDIR_GATEWAY_SECRET:-}
       EDIR_PUBLIC_GATEWAY_HTTP_HOST: ${EDIR_PUBLIC_GATEWAY_HTTP_HOST:-}
@@ -173,6 +186,8 @@ services:
       grant-runtime:
         condition: service_completed_successfully
       accounting:
+        condition: service_healthy
+      clamav:
         condition: service_healthy
     restart: unless-stopped
 

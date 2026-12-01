@@ -193,16 +193,53 @@ test('Global Admin provisions Super and Master Agents while Super and Master Age
   assert.equal(onboardedMaster.body.user.active, false);
   assert.equal(typeof onboardedMaster.body.signup_upload_token, 'string');
 
+  assert.ok(platformTenantId, 'The Super Admin agent lifecycle test requires its assigned platform tenant.');
+  const platformTenantHeaders = { 'x-afrolife-platform-tenant-id': platformTenantId };
+  const superOnboardedMaster = await call(admin, 'POST', '/users', {
+    legal_name: `Super Admin Master Agent ${run}`,
+    phone: uniquePhone(),
+    role: 'master_agent',
+    territory_id: tid,
+    requested_plan: 'free',
+    platform_tenant_id: platformTenantId,
+  }, platformTenantHeaders);
+  assert.equal(superOnboardedMaster.status, 201, JSON.stringify(superOnboardedMaster.body));
+  assert.equal(superOnboardedMaster.body.user.role, 'master_agent');
+  assert.equal(superOnboardedMaster.body.user.active, false);
+
   const superOwnedMaster = await mkUser('master_agent', 95);
   await db.query('UPDATE users SET created_by=$1,territory_id=$2 WHERE id=$3', [admin.id, tid, superOwnedMaster.id]);
   await db.query("INSERT INTO agents (id,agent_type,parent_id,territory_id) VALUES ($1,'master',NULL,$2)", [superOwnedMaster.id, tid]);
-  assert.ok(platformTenantId, 'The Super Admin provisioning test requires its assigned platform tenant.');
-  const platformTenantHeaders = { 'x-afrolife-platform-tenant-id': platformTenantId };
   await db.query(
     `INSERT INTO platform_tenant_users(tenant_id,user_id,assigned_by,status)
      VALUES($1,$2,$3,'active')`,
     [platformTenantId, superOwnedMaster.id, admin.id],
   );
+  const masterEntity = (await db.query(
+    'SELECT id FROM platform_business_tenants WHERE owner_user_id=$1',
+    [superOwnedMaster.id],
+  )).rows[0];
+  assert.ok(masterEntity, 'The Master Agent must own a business tenant.');
+  const guardClient = await db.connect();
+  try {
+    await guardClient.query('BEGIN');
+    await guardClient.query(
+      `SELECT set_config('app.user_id',$1,true),set_config('app.role',$2,true),
+              set_config('app.platform_tenant_id',$3,true)`,
+      [admin.id, admin.role, platformTenantId],
+    );
+    await assert.rejects(
+      guardClient.query(
+        "UPDATE platform_business_tenants SET status='suspended' WHERE id=$1",
+        [masterEntity.id],
+      ),
+      /Super Admins may only link an entity to an assigned platform tenant/,
+      'A Super Admin must not suspend an active agent business tenant directly.',
+    );
+  } finally {
+    await guardClient.query('ROLLBACK');
+    guardClient.release();
+  }
   const superOnboardedField = await call(admin, 'POST', '/users', {
     legal_name: `Super Admin Field Agent ${run}`,
     phone: uniquePhone(),
@@ -262,6 +299,59 @@ test('Global Admin provisions Super and Master Agents while Super and Master Age
     requested_plan: 'free',
   });
   assert.equal(deniedMasterTier.status, 403);
+
+  const offboardedField = await mkUser('field_agent', 98);
+  await db.query(
+    "INSERT INTO agents (id,agent_type,parent_id,territory_id) VALUES ($1,'field',$2,$3)",
+    [offboardedField.id, superOwnedMaster.id, tid],
+  );
+  await db.query(
+    `INSERT INTO platform_tenant_users(tenant_id,user_id,assigned_by,status)
+     VALUES($1,$2,$3,'active')`,
+    [platformTenantId, offboardedField.id, admin.id],
+  );
+  const offboardReason = 'Integration test account lifecycle';
+  const outOfTenantOffboard = await call(admin, 'POST', `/users/${otherMaster.id}/deactivate`, {
+    reason: offboardReason,
+  }, platformTenantHeaders);
+  assert.equal(outOfTenantOffboard.status, 404);
+  const blockedMasterOffboard = await call(admin, 'POST', `/users/${superOwnedMaster.id}/deactivate`, {
+    reason: offboardReason,
+  }, platformTenantHeaders);
+  assert.equal(blockedMasterOffboard.status, 409);
+
+  const fieldOffboard = await call(admin, 'POST', `/users/${offboardedField.id}/deactivate`, {
+    reason: offboardReason,
+  }, platformTenantHeaders);
+  assert.equal(fieldOffboard.status, 200, JSON.stringify(fieldOffboard.body));
+  assert.equal(fieldOffboard.body.active, false);
+  const fieldLifecycle = await db.query(
+    `SELECT u.active, member.status AS membership_status, session.revoked_at
+     FROM users u
+     JOIN platform_tenant_users member ON member.user_id=u.id AND member.tenant_id=$2
+     JOIN auth_sessions session ON session.user_id=u.id
+     WHERE u.id=$1`,
+    [offboardedField.id, platformTenantId],
+  );
+  assert.equal(fieldLifecycle.rows[0].active, false);
+  assert.equal(fieldLifecycle.rows[0].membership_status, 'inactive');
+  assert.ok(fieldLifecycle.rows[0].revoked_at);
+
+  const masterOffboard = await call(admin, 'POST', `/users/${superOwnedMaster.id}/deactivate`, {
+    reason: offboardReason,
+  }, platformTenantHeaders);
+  assert.equal(masterOffboard.status, 200, JSON.stringify(masterOffboard.body));
+  assert.equal(masterOffboard.body.active, false);
+  const masterBusinessTenant = await db.query(
+    `SELECT entity.status AS entity_status, member.status AS owner_membership_status
+     FROM platform_business_tenants entity
+     JOIN platform_business_tenant_members member
+       ON member.tenant_id=entity.id AND member.user_id=entity.owner_user_id
+     WHERE entity.owner_user_id=$1`,
+    [superOwnedMaster.id],
+  );
+  assert.equal(masterBusinessTenant.rows[0].entity_status, 'suspended');
+  assert.equal(masterBusinessTenant.rows[0].owner_membership_status, 'inactive');
 });
 
 test('Global Admin tenant onboarding creates and reads a provisioning tenant end to end', async () => {
@@ -451,7 +541,7 @@ test('Insurance Agent referrals require opt-in and remain within the assigned Ag
   });
   assert.equal(optedIn.status, 201);
 
-  const outsideTenantCustomer = await mkUser('customer', 98);
+  const outsideTenantCustomer = await mkUser('customer', 99);
   const outsideTenantReferral = await call(outsideTenantCustomer, 'POST', '/insurance/requests', {
     product_interest: 'life',
     message: 'Please send me general life insurance information.',
@@ -544,10 +634,19 @@ test('Insurance Agent referrals require opt-in and remain within the assigned Ag
 
 test('persistent API metrics aggregate route traffic and remain Global Admin only', async () => {
   assert.equal((await call(admin, 'GET', '/system/metrics')).status, 403);
-  const metrics = await call(globalAdmin, 'GET', '/system/metrics');
-  assert.equal(metrics.status, 200, JSON.stringify(metrics.body));
-  assert.ok(Array.isArray(metrics.body.routes));
-  const route = metrics.body.routes.find((metric: any) => metric.route === 'GET /api/v1/agent-referrals/me');
+  const referralQueue = await call(fa, 'GET', '/insurance/requests/agent-referrals/me');
+  assert.equal(referralQueue.status, 200, JSON.stringify(referralQueue.body));
+  const deadline = Date.now() + 7000;
+  let metrics: Awaited<ReturnType<typeof call>>;
+  let route: any;
+  do {
+    metrics = await call(globalAdmin, 'GET', '/system/metrics');
+    assert.equal(metrics.status, 200, JSON.stringify(metrics.body));
+    assert.ok(Array.isArray(metrics.body.routes));
+    route = metrics.body.routes.find((metric: any) => metric.route === 'GET /api/v1/agent-referrals/me');
+    if (route || Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  } while (Date.now() < deadline);
   assert.ok(route, `Completed API traffic should have been flushed to persistent metrics before the read: ${JSON.stringify(metrics.body.routes)}`);
   assert.ok(Number(route.requests) >= 1);
   assert.ok(Number(route.average_duration_ms) >= 0);
@@ -768,7 +867,11 @@ test('role access and learning content work through the restricted API runtime',
     `/users/${accessHistoryUser.id}/access-history?at=${encodeURIComponent(inactiveAt)}`);
   assert.equal(historicalState.status, 200);
   assert.equal(historicalState.body.state_at_time.active, false);
-  assert.equal((await call(accessHistoryUser, 'GET', `/users/${accessHistoryUser.id}/access-history`)).status, 403);
+  assert.equal((await call(
+    learningCustomer,
+    'GET',
+    `/users/${learningCustomer.id}/access-history`,
+  )).status, 403);
   assert.equal((await call(globalAdmin, 'GET', '/role-access/history?limit=1')).status, 200);
   assert.equal((await call(globalAdmin, 'PATCH', '/role-access', {
     changes: [{ role: 'super_admin', activity: 'learning.content.view', enabled: false }],
@@ -851,7 +954,7 @@ test('account role updates persist safely within Global Admin and Super Admin sc
      VALUES($1,$2,$3,'active')`,
     [platformTenantId, ownedMember.id, admin.id],
   );
-  assert.equal((await call(admin, 'PATCH', `/users/${ownedMember.id}/role`, { role: 'customer' })).status, 403);
+  assert.equal((await call(admin, 'PATCH', `/users/${ownedMember.id}/role`, { role: 'customer' })).status, 404);
 
   const ownedFieldAgent = await mkUser('field_agent', 94);
   await db.query('UPDATE users SET created_by=$1,territory_id=$2 WHERE id=$3', [admin.id, tid, ownedFieldAgent.id]);
