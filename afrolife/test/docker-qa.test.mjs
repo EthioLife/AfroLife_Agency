@@ -146,6 +146,10 @@ test('Docker QA and CI seeders verify loopback host mapping and private containe
   assert.match(seedUsers, /dockerQaMode \|\| containerizedDisposableDatabase \|\| connectionPort === 5433/);
   assert.match(seedUsers, /\(dockerQaMode \|\| containerizedDisposableDatabase\)\s*&& dockerPrivateAddress && Number\(identity\.port\) === 5432/);
   assert.match(seedUsers, /INSERT INTO property_operating_tenant_members\(tenant_system_id,user_id,tenant_role,status,assigned_by\)/);
+  assert.match(seedUsers, /INSERT INTO platform_tenant_admins\(tenant_id,user_id,assigned_by\)/);
+  assert.match(seedUsers, /INSERT INTO platform_tenant_packages/);
+  assert.match(seedUsers, /INSERT INTO learning_content/);
+  assert.match(seedUsers, /mfa_enabled=true/);
   assert.match(seedUsers, /property_owner: 'owner'/);
   assert.match(mfiSeedUsers, /process\.env\.AFROLIFE_TEST_POSTGRES_CONTAINER==='1'/);
   assert.match(mfiSeedUsers, /disposableContainerPostgres=containerizedDisposableDatabase&&containerAddress&&Number\(identity\.port\)===5432/);

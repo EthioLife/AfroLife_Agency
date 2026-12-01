@@ -19,7 +19,7 @@ assert.ok(['127.0.0.1','localhost','::1'].includes(database.hostname)
 const users=new Map();
 const credentials=process.env.PROPERTY_E2E_USERS_DATA;
 assert.ok(credentials,'Pass synthetic local identity data through PROPERTY_E2E_USERS_DATA');
-for(const line of credentials.split(/\r?\n/)){const m=line.match(/^([^|]+?)\s*\|\s*(\+\d+)\s*\|\s*(.+)$/);if(m)users.set(m[1].trim(),{phone:m[2],password:m[3]});}
+for(const line of credentials.split(/\r?\n/)){const m=line.match(/^([^|]+?)\s*\|\s*(\+\d+)\s*\|\s*([^|]+?)(?:\s*\|\s*MFA\s+(.+))?$/);if(m)users.set(m[1].trim(),{phone:m[2],password:m[3]});}
 for(const role of ['finance','finance_manager','master_agent','compliance','customer','worker'])assert.ok(users.has(role),`Missing synthetic ${role} identity`);
 assert.ok(process.env.STAFFING_DATABASE_URL,'STAFFING_DATABASE_URL must target the isolated Staffing service database');
 assert.ok(process.env.STAFFING_TEST_DATABASE_URL,'STAFFING_TEST_DATABASE_URL must target the isolated Staffing fixture database');

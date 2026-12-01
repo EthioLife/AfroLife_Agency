@@ -1582,7 +1582,7 @@ async function loadWorkspace() {
     $('#app-view').hidden = false;
     $('#assistant-launcher').hidden = true;
     $('#mobile-workspace-nav').hidden = true;
-    $('#account-tools').hidden = true;
+    $('#account-tools').hidden = false;
     $('#access-mode-choice').hidden = true;
     $('#account-name').textContent = `${state.user.legal_name} · ${roleLabel(state.user.role)}`;
     $('#page-subtitle').textContent = t('Signed in as {{role}}. Your access is limited to your assigned role and territory.', { role: roleLabel(state.user.role) });
@@ -1740,6 +1740,14 @@ async function loadWorkspace() {
       if (canUseListings) allowed.add('properties');
       if (hasActivity('learning.content.view') || hasActivity('learning.content.manage')) allowed.add('learning');
       if (['rent.payments.submit', 'rent.transactions.view', 'rent.transactions.reconcile', 'rent.transactions.void', 'rent.deposit.refund_request'].some(hasActivity)) allowed.add('rent');
+      tab.hidden = !allowed.has(tab.dataset.panel);
+    } else if (['finance', 'finance_manager', 'compliance'].includes(state.user.role)) {
+      const allowed = new Set([
+        ...sharedPanels,
+        'workers', 'requests', 'properties', 'contracts', 'commissions',
+        'rent', 'marketplace', 'admin',
+      ]);
+      if (accountingAllowed) allowed.add('accounting');
       tab.hidden = !allowed.has(tab.dataset.panel);
     }
   });
@@ -2058,8 +2066,9 @@ async function loadPanelData(panel) {
       break;
     }
     case 'admin':
-      state.users = ['global_admin', 'compliance','corporate_business_manager','super_admin'].includes(state.user.role)
-        ? await safeGet('/users', []) : [];
+      const canLoadAdminUsers = ['global_admin', 'compliance','corporate_business_manager','super_admin'].includes(state.user.role)
+        && (state.user.role !== 'super_admin' || Boolean(state.platformTenantContextId));
+      state.users = canLoadAdminUsers ? await safeGet('/users', []) : [];
       state.maintenanceVendors = state.user.role === 'global_admin'
         ? await safeGet('/maintenance/vendors', []) : [];
       [state.territories, state.serviceIdentities, state.readinessEvidence, state.globalAdminPromotions] = await Promise.all([
