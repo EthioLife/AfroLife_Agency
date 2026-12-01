@@ -23,7 +23,8 @@ function isAcceptedLegacyMigration(name: string, stored: string, current: string
 }
 
 export function migrationChecksum(sql: string): string {
-  return createHash('sha256').update(sql).digest('hex');
+  const normalizedSql = sql.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  return createHash('sha256').update(normalizedSql).digest('hex');
 }
 
 export function assertMigrationChecksum(name: string, stored: string | null, current: string): void {

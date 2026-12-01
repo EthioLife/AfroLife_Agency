@@ -77,6 +77,10 @@ const accountingMigrator = readFileSync(new URL('../services/accounting/migrate.
 test('migration runners persist and enforce immutable SQL checksums', () => {
   const checksum = migrationChecksum('SELECT 1;');
   assert.match(checksum, /^[0-9a-f]{64}$/);
+  assert.equal(
+    migrationChecksum('ALTER TABLE users\r\n  ADD COLUMN mfa_last_step bigint NOT NULL DEFAULT -1;\r\n'),
+    migrationChecksum('ALTER TABLE users\n  ADD COLUMN mfa_last_step bigint NOT NULL DEFAULT -1;\n'),
+  );
   assert.doesNotThrow(() => assertMigrationChecksum('001_example.sql', checksum, checksum));
   assert.doesNotThrow(() => assertMigrationChecksum('001_legacy.sql', null, checksum));
   assert.throws(
